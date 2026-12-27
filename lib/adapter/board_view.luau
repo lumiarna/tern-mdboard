@@ -567,16 +567,14 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 		table.insert(
 			sub_items,
 			ui.button(
-				if is_syncing
-					then ("待分配 ID: " .. tostring(proj.unassigned_id_count) .. "（同步中…）")
-					else ("待分配 ID: " .. tostring(proj.unassigned_id_count) .. "（点击同步）"),
+				"待分配 ID: " .. tostring(proj.unassigned_id_count) .. "（点击同步）",
 				{
 					key = "sub-sync-unassigned",
 					icon = "refresh",
 					size = "sm",
 					variant = "quiet",
 					tone = "warning",
-					disabled = is_syncing,
+					busy = is_syncing,
 					title = "立即同步并为未分配 ID 的任务生成 Task ID",
 					actions = { click = "sync-project" },
 				}
@@ -607,14 +605,13 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 		table.insert(
 			sub_items,
 			ui.button(
-				if undo_st.undoing
-					then "⏳ 正在撤销 AI 调整…"
-					else ("↩ 撤销上次 AI 调整 (" .. tostring(undo_st.count) .. ")"),
+				"撤销上次 AI 调整 (" .. tostring(undo_st.count) .. ")",
 				{
 					key = "btn-ai-undo",
+					icon = "undo",
 					size = "sm",
 					variant = "quiet",
-					disabled = undo_st.undoing == true,
+					busy = undo_st.undoing == true,
 					title = "恢复上次 AI 批量应用前的优先级",
 					actions = { click = "ai-undo-last" },
 				}
@@ -1038,11 +1035,11 @@ local function build_date_view(
 					variant = "primary",
 					actions = { click = "add-task" },
 				}),
-				ui.button(if is_syncing then "同步中…" else "同步任务", {
+				ui.button("同步任务", {
 					key = "empty-sync-project",
 					icon = "refresh",
 					size = "sm",
-					disabled = is_syncing,
+					busy = is_syncing,
 					actions = { click = "sync-project" },
 				}),
 			},
@@ -1800,12 +1797,12 @@ local function build_task_editor_overlay(
 			foot_rows,
 			with_props(
 				ui.row({
-					ui.button(if ed.deleting then "删除中…" else "永久删除", {
+					ui.button("永久删除", {
 						key = "editor-delete-confirm",
 						icon = "trash",
 						size = "sm",
 						variant = "danger",
-						disabled = ed.deleting == true,
+						busy = ed.deleting == true,
 						actions = { click = "editor-delete-confirm" },
 					}),
 					with_props(
@@ -2085,7 +2082,7 @@ local function build_task_editor_overlay(
 	if not ed.is_done then
 		local is_starting = (ed.starting_session == true)
 		local wf_btns: { any } = {
-			ui.button(if is_starting then "启动中…" else "新建会话", {
+			ui.button("新建会话", {
 				key = "editor-start-session",
 				icon = "sparkle",
 				busy = is_starting,

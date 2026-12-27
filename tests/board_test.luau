@@ -2015,9 +2015,9 @@ test("start-session shows busy loading state on card and editor, blocks duplicat
 		local btn_card1 = find_node(v1.main, "card-start-session")
 		local btn_ed1 = find_node(v1.layer, "editor-start-session")
 		equal(btn_card1.p.busy, true, "card button busy immediately after click")
-		equal(tree_text(btn_card1), "启动中…", "card button shows loading label")
+		equal(tree_text(btn_card1), "新建会话", "card button keeps fixed label while busy")
 		equal(btn_ed1.p.busy, true, "editor button busy immediately after click")
-		equal(tree_text(btn_ed1), "启动中…", "editor button shows loading label")
+		equal(tree_text(btn_ed1), "新建会话", "editor button keeps fixed label while busy")
 
 		-- 收到 Window 侧 start_session_done 回执后立即恢复正常态并触发渲染
 		local renders_before = render_count

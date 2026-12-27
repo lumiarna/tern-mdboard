@@ -359,14 +359,12 @@ local function build_maintenance_section(ui: any, state: ConfigEditorUiState): a
 						actions = { click = "config-clean-done-cancel" },
 					}),
 					ui.button(
-						if is_cleaning
-							then "清理中…"
-							else string.format("确认永久删除 %d 条", #plan.candidates),
+						string.format("确认永久删除 %d 条", #plan.candidates),
 						{
 							key = "cfg-clean-done-confirm",
 							size = "sm",
 							variant = "danger",
-							disabled = is_cleaning,
+							busy = is_cleaning,
 							actions = { click = "config-clean-done-confirm" },
 						}
 					),
@@ -383,12 +381,13 @@ local function build_maintenance_section(ui: any, state: ConfigEditorUiState): a
 			nodes,
 			with_props(
 				ui.row({
-					ui.button(if is_cleaning then "清理中…" else "清理已完成任务", {
+					ui.button("清理已完成任务", {
 						key = "cfg-clean-done",
 						icon = "trash",
 						size = "sm",
 						variant = "danger",
-						disabled = is_cleaning or state.saving,
+						busy = is_cleaning,
+						disabled = state.saving == true,
 						actions = { click = "config-clean-done-request" },
 					}),
 				}),
@@ -581,11 +580,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 		local save_label: string
 		local save_act: string
 		local save_variant: string
-		if state.saving then
-			save_label = "保存中…"
-			save_act = "config-save"
-			save_variant = "primary"
-		elseif state.status == "corrupt" then
+		if state.status == "corrupt" then
 			save_label = "覆盖重建"
 			save_act = "config-request-overwrite"
 			save_variant = "danger"
@@ -626,7 +621,8 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 				key = "cfg-save",
 				size = "md",
 				variant = save_variant,
-				disabled = state.saving or is_cleaning,
+				busy = state.saving == true,
+				disabled = is_cleaning,
 				actions = { click = save_act },
 			})
 		)

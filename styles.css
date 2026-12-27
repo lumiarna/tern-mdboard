@@ -352,15 +352,6 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.empty-wrap"] { align-items: center; justify-content: center; gap: 10px; width: 100%; padding: 48px 16px 64px; }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.search"] { min-width: 132px; width: 172px; max-width: 240px; height: 28px; min-height: 28px; box-sizing: border-box; flex: 0 1 172px; }
-.sf-main.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.search"] {
-	background-color: light-dark(var(--plate-light), var(--bg-5));
-	box-shadow: inset 0 0 0 1px light-dark(var(--l2), var(--l2));
-	transition: box-shadow 0.14s var(--ease, ease);
-}
-.sf-main.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.search"]:focus-within,
-.sf-main.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.search"].focused {
-	box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-tint);
-}
 
 /* ============================================================================
    瀑布流分组容器与子分组
@@ -874,11 +865,6 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 	min-height: 62px;
 }
 
-.sf-layer[data-surface="plugin.mdboard.main"] :is(.sf-input, .sf-editor):not(.focused) {
-	background-image: none;
-	background-color: light-dark(var(--plate-light), var(--bg-4));
-	box-shadow: inset 0 0 0 1px light-dark(var(--l2), var(--l1));
-}
 
 .sf-layer[data-surface="plugin.mdboard.main"] [data-role="board.modal-task-editor"] .sf-buttons.sf-buttons.sf-buttons {
 	--seg-on-bg: var(--accent-tint);

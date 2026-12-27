@@ -464,7 +464,7 @@ local function build_card_agent_strip(
 	end
 	local is_starting = (starting_session == true)
 	local items: { any } = {
-		ui.button(if is_starting then "启动中…" else "新建会话", {
+		ui.button("新建会话", {
 			key = "card-start-session",
 			icon = "sparkle",
 			busy = is_starting,
