@@ -1,6 +1,6 @@
 schema = 1
 id = "mdboard"
-name = "MD Board"
+name = "MDBoard"
 version = "0.1.0"
 description = "Markdown-first multi-view task board for Tern (Obsidian Tasks compatible), with omp agent sessions and Git worktree landing."
 
@@ -10,7 +10,7 @@ styles = ["styles.css"]
 
 [[blocks]]
 id = "main"
-title = "MD Board"
+title = "MDBoard"
 icon = "columns"
 palette = false
 

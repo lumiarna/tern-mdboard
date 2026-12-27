@@ -729,7 +729,7 @@ test("title is unified to Board, 6 priority groups partition tasks, and hard dea
 	with_host_env("/tmp/tern-org-title", SAMPLE_NOTE, { 1 }, function(h)
 		local cx = h.make_cx(1)
 		local st = h.def.init(cx, { h.dir }, nil)
-		equal(h.def.title(st), "Board", "block title is strictly Board")
+		equal(h.def.title(st), "MDBoard", "block title is strictly MDBoard")
 		h.def.unmount(st, cx)
 	end)
 end)
@@ -1323,11 +1323,11 @@ test("keyboard workflow, live agent card highlight, session row click, and board
 		equal(picked_args.unique, true, "pick-session-link enables enforce_unique_session_id")
 
 		-- 4. open_board_for_root 去重：已有同项目窗格时直接 focus，不新建 tab；
-		--    但仅有静态标题 "Board" 且无 KV/CWD 归属信息的窗格不得跨项目误命中
+		--    但仅有静态标题 "MDBoard" 且无 KV/CWD 归属信息的窗格不得跨项目误命中
 		local focused_pane: number? = nil
 		local new_block_calls = 0
 		local pane_list: { any } = {
-			{ pane = 77, tab = 100, kind = "block", block = const.BOARD_BLOCK_KIND, title = "Board", cwd = cfg.root },
+			{ pane = 77, tab = 100, kind = "block", block = const.BOARD_BLOCK_KIND, title = "MDBoard", cwd = cfg.root },
 		}
 		local tab_cx: any = {
 			session = {
@@ -1355,7 +1355,7 @@ test("keyboard workflow, live agent card highlight, session row click, and board
 
 		focused_pane = nil
 		pane_list = {
-			{ pane = 78, tab = 100, kind = "block", block = const.BOARD_BLOCK_KIND, title = "Board", cwd = "" },
+			{ pane = 78, tab = 100, kind = "block", block = const.BOARD_BLOCK_KIND, title = "MDBoard", cwd = "" },
 		}
 		board_bridge.open_board_for_root(tab_cx, cfg.root, nil)
 		equal(focused_pane, nil, "open_board_for_root does not falsely focus unattributed Board pane")

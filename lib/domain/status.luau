@@ -524,7 +524,7 @@ local function has_active_pane_session(
 	return type(sid) == "string" and sid ~= ""
 end
 
--- 命令面板 `available` 谓词：未关联任务命令（如 `MD Board: 关联任务`）仅在匹配已注册看板、
+-- 命令面板 `available` 谓词：未关联任务命令（如 `MDBoard: 关联任务`）仅在匹配已注册看板、
 -- 已有落盘活跃会话且未关联任务的本地 omp Agent 窗格出现；与底部状态栏共享同一纯内存判定（< 4ms）。
 function status.is_unlinked_agent_pane_command_available<P>(
 	pane: PaneLike?,

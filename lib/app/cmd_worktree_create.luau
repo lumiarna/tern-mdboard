@@ -1,5 +1,5 @@
 --!strict
--- Layer 3: `MD Board: New worktree` 流程与 omp 会话 pack/unpack 迁移编排（遵循 SM06）。
+-- Layer 3: `MDBoard: New worktree` 流程与 omp 会话 pack/unpack 迁移编排（遵循 SM06）。
 
 local cmd_ports = require("./cmd_ports")
 local cmd_session = require("./cmd_session")

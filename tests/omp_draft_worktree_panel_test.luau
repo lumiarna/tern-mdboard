@@ -804,7 +804,7 @@ test("Add task command and Edit Task Link Session enforce board-wide session exc
 	equal(#prompt_opts_seen, 0, "FM-6: prompt not opened when active_proj is nil")
 	assert(#toasts >= 1, "FM-6: toast shown when active_proj is nil")
 
-	-- Case 1: Board pane `MD Board: 新建任务` prompts single-line title (1B) and creates Backlog card + notifies board
+	-- Case 1: Board pane `MDBoard: 新建任务` prompts single-line title (1B) and creates Backlog card + notifies board
 	active_proj = proj
 	toasts = {}
 	prompt_opts_seen = {}
@@ -6107,7 +6107,7 @@ test("start_session_for_task and start_worktree_for_task include stripped body n
 			end,
 			pane = function(_self, id: number)
 				if id == 7000 then
-					return { pane = 7000, kind = "block", block = const.BOARD_BLOCK_KIND, cwd = root, title = "Board" }
+					return { pane = 7000, kind = "block", block = const.BOARD_BLOCK_KIND, cwd = root, title = "MDBoard" }
 				elseif id == 7003 then
 					return { pane = 7003, kind = "agent", cwd = root, title = "omp" }
 				end
@@ -6115,7 +6115,7 @@ test("start_session_for_task and start_worktree_for_task include stripped body n
 			end,
 			panes = function()
 				return {
-					{ pane = 7000, kind = "block", block = const.BOARD_BLOCK_KIND, cwd = root, title = "Board" },
+					{ pane = 7000, kind = "block", block = const.BOARD_BLOCK_KIND, cwd = root, title = "MDBoard" },
 					{ pane = 7003, kind = "agent", cwd = root, title = "omp" },
 				}
 			end,
@@ -7259,7 +7259,7 @@ test("空 omp 窗格先进入 working 再落盘 omp_session_file 时，尾随重
 			end,
 		} :: any)
 
-		-- 1. 聚焦空 omp 窗格：omp_session_file 尚未落盘 -> 隐藏状态栏按钮与 MD Board: 关联任务
+		-- 1. 聚焦空 omp 窗格：omp_session_file 尚未落盘 -> 隐藏状态栏按钮与 MDBoard: 关联任务
 		orchestrator.on_focus({ pane = 9701, tab = 71 } :: any, fake_cx)
 		equal(inspect_calls, 1, "on_focus probes empty omp pane once")
 		equal(command_env.panes.pane_session_ids[9701], nil, "no session id before file exists")

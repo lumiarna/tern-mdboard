@@ -1,5 +1,5 @@
 --!strict
--- Layer 4 合并后 `open` 命令（`MD Board: 打开看板`）单元测试：
+-- Layer 4 合并后 `open` 命令（`MDBoard: 打开看板`）单元测试：
 -- 1. 已配置项目：当前 session 无看板 -> 打开 `board.main` Block（`how = "tab"`）并触发扫描；
 -- 2. 已配置项目：当前 session 已有同项目看板 -> `layout:focus(existing)` 不重复打开，按需触发扫描；
 -- 3. 仅其他 session 打开了看板 -> 不跨 session 复用，在当前 session 新开 `board.main` Tab；
@@ -188,7 +188,7 @@ test("open focuses existing board.main pane in current session without opening d
 
 	local panes = {
 		{ pane = 1, tab = 1, kind = "terminal", cwd = root },
-		{ pane = 2, tab = 2, kind = "block", block = const.BOARD_BLOCK_KIND, cwd = root, title = "Board" },
+		{ pane = 2, tab = 2, kind = "block", block = const.BOARD_BLOCK_KIND, cwd = root, title = "MDBoard" },
 		{ pane = 3, tab = 2, kind = "terminal", cwd = root },
 	}
 	local cx, calls = make_cx(panes, 1)
@@ -224,7 +224,7 @@ test("open ignores board.main in another session and opens a new tab in current 
 
 	local panes = {
 		{ pane = 1, tab = 1, kind = "terminal", cwd = root },
-		{ pane = 2, tab = 20, kind = "block", block = const.BOARD_BLOCK_KIND, cwd = root, title = "Board" },
+		{ pane = 2, tab = 20, kind = "block", block = const.BOARD_BLOCK_KIND, cwd = root, title = "MDBoard" },
 	}
 	local sessions = {
 		{ id = 1, name = "current", current = true, locked = false, tabs = { 1 } },

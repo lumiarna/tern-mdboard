@@ -1,7 +1,7 @@
 --!strict
 -- Layer 4: Window 侧看板桥接器（`lib/adapter/board_bridge.luau`）。
 -- 职责收窄为仅处理依赖 Window 终端上下文的操作：
--- 1. `MD Board: 打开看板` 标签页聚焦/创建与定向命令推送（`select_card` / `open_editor`）；
+-- 1. `MDBoard: 打开看板` 标签页聚焦/创建与定向命令推送（`select_card` / `open_editor`）；
 -- 2. 实时 Agent 窗格状态发布到 `tern.kv`；
 -- 3. `tern-mdboard://board?...` 动作路由（`toast`、`sync`、`add-task`、`pick-session-link`、`open-session`、`start-session`、`start-worktree`、`complete-task`）。
 -- 纯卡片数据写回（标题/泳道/优先级/日期/标签/备注/AI 批量/删卡）已在同 Host VM 内由看板 Block 直调 `sync_host`，不经 Window 绕环。

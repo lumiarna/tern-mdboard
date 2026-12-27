@@ -1,6 +1,6 @@
 <p align="right"><strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a></p>
 
-`tern-mdboard` (`MD Board`) is a native Luau Markdown task board plugin for [Tern](https://stencil.so/tern) users. It reads and writes local `.md` files directly (Obsidian Tasks compatible), connecting task planning, [omp](https://omp.sh) agent sessions, and Git worktree landing within the terminal.
+`tern-mdboard` (`MDBoard`) is a native Luau Markdown task board plugin for [Tern](https://stencil.so/tern) users. It reads and writes local `.md` files directly (Obsidian Tasks compatible), connecting task planning, [omp](https://omp.sh) agent sessions, and Git worktree landing within the terminal.
 
 > Note: The in-Tern plugin UI and detailed reference guides under `docs/` are currently in Simplified Chinese.
 
@@ -95,7 +95,7 @@ Run `tern plugin list` to verify `mdboard` is loaded. To upgrade later, re-run w
 
 ### Configure & Open a Board
 
-1. Open a terminal pane in your project root and run `MD Board: 打开看板` from the Tern command palette.
+1. Open a terminal pane in your project root and run `MDBoard: 打开看板` from the Tern command palette.
 2. On first open, a visual configuration overlay pops up with `TASKS.md` as the default inbox. Save it to generate `.tern/mdboard.json` and run the initial sync.
 3. Click the gear icon on the board toolbar anytime to edit scan paths, tag filters, `#tag` agent routing, or maintenance options.
 

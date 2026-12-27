@@ -4,7 +4,7 @@
   <img src="./assets/readme/hero.svg" width="100%" alt="tern-mdboard：纯 Markdown 任务直连 Tern 多维看板，串联 omp 会话与 Worktree 自动收口">
 </p>
 
-`tern-mdboard`（`MD Board`）是面向 [Tern](https://stencil.so/tern) 用户的原生 Markdown 任务看板插件。它直接读写本地 `.md` 文件（兼容 Obsidian Tasks 语法），在终端内串联任务排期、[`omp`](https://omp.sh) Agent 会话与 Git Worktree 开发收口。
+`tern-mdboard`（`MDBoard`）是面向 [Tern](https://stencil.so/tern) 用户的原生 Markdown 任务看板插件。它直接读写本地 `.md` 文件（兼容 Obsidian Tasks 语法），在终端内串联任务排期、[`omp`](https://omp.sh) Agent 会话与 Git Worktree 开发收口。
 
 > 首次使用见[新手使用指南](./docs/getting-started.md)，可在 5 分钟内完成最小配置。
 
@@ -105,7 +105,7 @@ tern plugin install github.com/lumiarna/tern-mdboard
 
 ### 配置并打开看板
 
-1. 在项目根目录打开 Tern 命令面板，执行 `MD Board: 打开看板`。
+1. 在项目根目录打开 Tern 命令面板，执行 `MDBoard: 打开看板`。
 2. 首次打开自动弹出配置浮层：收件箱默认 `TASKS.md`，扫描路径可留空，保存即生成 `.tern/mdboard.json` 并完成首次同步。
 3. 已配置项目可点击工具栏齿轮图标（「配置」），随时调整任务源、标签过滤、Agent 路由与维护项。
 

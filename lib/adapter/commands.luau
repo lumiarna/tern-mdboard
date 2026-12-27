@@ -377,28 +377,28 @@ function commands.register(custom_cmd_fn: ((CommandDef) -> ())?)
 	local available_linked_agent_pane = make_agent_pane_task_available(false)
 	local available_undone_agent_pane = make_agent_pane_task_available(true)
 
-	-- 1. MD Board: 打开看板
+	-- 1. MDBoard: 打开看板
 	register_cmd({
 		id = "open",
-		title = "MD Board: 打开看板",
+		title = "MDBoard: 打开看板",
 		icon = "columns",
 		run = run_open_board,
 	})
 
-	-- 2. MD Board: 新建任务
+	-- 2. MDBoard: 新建任务
 	register_cmd({
 		id = "add-task",
-		title = "MD Board: 新建任务",
+		title = "MDBoard: 新建任务",
 		icon = "plus",
 		run = function(cx: WindowCx)
 			cmd_session.run_add_task(cx)
 		end,
 	})
 
-	-- 3. MD Board: 关联任务（仅在未关联任务的 omp 窗格露出；状态栏同源依赖）
+	-- 3. MDBoard: 关联任务（仅在未关联任务的 omp 窗格露出；状态栏同源依赖）
 	register_cmd({
 		id = "link-task",
-		title = "MD Board: 关联任务",
+		title = "MDBoard: 关联任务",
 		icon = "link",
 		available = available_unlinked_agent_pane,
 		run = function(cx: WindowCx)
@@ -406,28 +406,28 @@ function commands.register(custom_cmd_fn: ((CommandDef) -> ())?)
 		end,
 	})
 
-	-- 4. MD Board: 编辑任务（仅在已关联任务的 omp 窗格露出；状态栏同源依赖）
+	-- 4. MDBoard: 编辑任务（仅在已关联任务的 omp 窗格露出；状态栏同源依赖）
 	register_cmd({
 		id = "edit-task",
-		title = "MD Board: 编辑任务",
+		title = "MDBoard: 编辑任务",
 		icon = "edit",
 		available = available_linked_agent_pane,
 		run = run_edit_task,
 	})
 
-	-- 5. MD Board: 新建 Worktree（仅在已关联未完成任务的 omp 窗格露出；状态栏同源依赖）
+	-- 5. MDBoard: 新建 Worktree（仅在已关联未完成任务的 omp 窗格露出；状态栏同源依赖）
 	register_cmd({
 		id = "start-worktree",
-		title = "MD Board: 新建 Worktree",
+		title = "MDBoard: 新建 Worktree",
 		icon = "git-branch",
 		available = available_undone_agent_pane,
 		run = cmd_worktree_create.run_start_worktree,
 	})
 
-	-- 6. MD Board: 完成任务（仅在已关联未完成任务的 omp 窗格露出；状态栏同源依赖）
+	-- 6. MDBoard: 完成任务（仅在已关联未完成任务的 omp 窗格露出；状态栏同源依赖）
 	register_cmd({
 		id = "complete-task",
-		title = "MD Board: 完成任务",
+		title = "MDBoard: 完成任务",
 		icon = "check",
 		available = available_undone_agent_pane,
 		run = cmd_worktree_merge.run_complete_task,
