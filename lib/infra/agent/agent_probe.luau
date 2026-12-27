@@ -93,13 +93,21 @@ type ProbeSlot = {
 	throttle_ms: number?,
 }
 
-type ContinuationCacheState =
+type SessionLineageCacheState =
 	{ status: "inflight" }
-	| { status: "resolved", continuation_of: string?, title: string? }
+	| {
+		status: "resolved",
+		continuation_of: string?,
+		parent_session: string?,
+		fork_trigger: string?,
+		title: string?,
+		fork_synced: boolean?,
+		fork_syncing: boolean?,
+	}
 
 local pane_probes: { [number]: ProbeSlot } = {}
 local bulk_probe: ProbeSlot = { status = "idle", last_ms = 0 }
-local continuation_cache: { [string]: ContinuationCacheState } = {}
+local continuation_cache: { [string]: SessionLineageCacheState } = {}
 
 local function can_start_probe(slot: ProbeSlot?, now: number, force: boolean?): boolean
 	if slot == nil then
@@ -145,10 +153,10 @@ function agent_probe.find_linked_owner_project_for_pane(
 	pane: PaneInfo,
 	session_id: string,
 	cache: LinkedSessionsCache?
-): (state.ProjectState?, string?)
+): (state.ProjectState?, string?, string?)
 	local sid_key = text.normalize_session_id(session_id)
 	if not sid_key then
-		return nil, nil
+		return nil, nil, nil
 	end
 	local matches = match_projects_for_pane_cwd(pane.cwd)
 	for _, m in ipairs(matches) do
@@ -170,12 +178,12 @@ function agent_probe.find_linked_owner_project_for_pane(
 		if excluded[sid_key] then
 			local owner = owners[sid_key]
 			if owner and owner ~= "" then
-				return m.proj, owner
+				return m.proj, owner, m.match.worktree_branch
 			end
-			return nil, nil
+			return nil, nil, nil
 		end
 	end
-	return nil, nil
+	return nil, nil, nil
 end
 
 function agent_probe.find_linked_owner_for_pane(
@@ -291,8 +299,92 @@ function agent_probe.apply_continuation_migration(
 	end)
 end
 
--- 当活跃 omp 会话因 continuation 切换到新 .jsonl 文件时，仅首次读一次文件头缓存
--- `continuationOf`，并在其指向看板已有卡片时原地将该卡片的旧会话指针迁移到新 UUID。
+-- 当活跃 omp 会话由已关联任务的会话 fork 而来时，向原任务追加新会话 `💬` 链接（保留父会话链接与任务当前泳道），
+-- 并在当前运行期内存缓存中标记单次自动同步，防止用户手工移除后被后续探测反复绑回。
+function agent_probe.apply_fork_link_sync(
+	active_cx: WindowCx,
+	pane: PaneInfo,
+	p_id: number,
+	sid: string,
+	parent_session: string?,
+	header_title: string?
+)
+	local sid_key = text.normalize_session_id(sid)
+	local parent_key = text.normalize_session_id(parent_session)
+	if not sid_key or not parent_key or parent_key == sid_key or not parent_session then
+		return
+	end
+
+	local cache_entry = continuation_cache[sid_key]
+	if cache_entry ~= nil and cache_entry.status == "resolved" then
+		if cache_entry.fork_synced == true or cache_entry.fork_syncing == true then
+			return
+		end
+	end
+
+	local existing_owner = agent_probe.find_linked_owner_for_pane(pane, sid)
+	if existing_owner ~= nil then
+		if get_runtime().panes.pane_session_ids[p_id] == sid_key and get_runtime().panes.linked_task_by_pane[p_id] ~= existing_owner then
+			get_runtime().panes:set_pane_linked_task(p_id, existing_owner)
+			get_runtime().refresh_chrome()
+			get_runtime().sync_agent_tab_colors(active_cx)
+		end
+		return
+	end
+
+	local owner_proj, owner_task_id, worktree_branch = agent_probe.find_linked_owner_project_for_pane(pane, parent_session)
+	if not owner_proj or not owner_task_id then
+		return
+	end
+
+	if cache_entry ~= nil and cache_entry.status == "resolved" then
+		cache_entry.fork_syncing = true
+	end
+
+	local function finalize_fork_sync(ok_m: boolean, done_cx: WindowCx?)
+		local cur_entry = continuation_cache[sid_key]
+		if cur_entry ~= nil and cur_entry.status == "resolved" then
+			cur_entry.fork_syncing = nil
+		end
+		if not ok_m then
+			return
+		end
+		local eff_cx = done_cx or active_cx
+		local persisted_owner = agent_probe.find_linked_owner_for_pane(pane, sid)
+		if persisted_owner == nil then
+			return
+		end
+		if cur_entry ~= nil and cur_entry.status == "resolved" then
+			cur_entry.fork_synced = true
+		end
+		if get_runtime().panes.live_panes[parent_key] == p_id then
+			get_runtime().panes.live_panes[parent_key] = nil
+		end
+		if get_runtime().panes.pane_session_ids[p_id] == sid_key then
+			get_runtime().panes:bind_agent_pane(sid, p_id)
+			get_runtime().panes:set_pane_linked_task(p_id, persisted_owner)
+		end
+		get_runtime().refresh_chrome()
+		get_runtime().sync_agent_tab_colors(eff_cx)
+	end
+
+	local patch = {
+		enforce_unique_session_id = true,
+		session_link_upsert = {
+			session_id = sid,
+			title = header_title,
+			worktree_branch = worktree_branch,
+		},
+	}
+	local ports = get_runtime().get_app_ports()
+	ports.mutate_card_async(owner_proj, owner_task_id, patch, active_cx, function(ok_m, _err, done_cx)
+		finalize_fork_sync(ok_m, done_cx)
+	end)
+end
+
+-- 当活跃 omp 会话因 continuation 或 fork 切换到新 .jsonl 文件时，仅首次读一次文件头缓存血缘信息：
+-- - 含 `continuationOf`：原地将卡片旧会话指针迁移到新 UUID；
+-- - 无 `continuationOf` 且含 `parentSession`（非 `forkTrigger == "task"`）：向父会话所属任务追加新 `💬` 链接。
 function agent_probe.try_migrate_continuation_session(
 	cur_cx: WindowCx,
 	pane: PaneInfo,
@@ -306,40 +398,51 @@ function agent_probe.try_migrate_continuation_session(
 	end
 	local entry = continuation_cache[sid_key]
 	if entry ~= nil then
-		if entry.status == "resolved" and entry.continuation_of ~= nil then
-			agent_probe.apply_continuation_migration(cur_cx, pane, p_id, sid, entry.continuation_of, entry.title)
+		if entry.status == "resolved" then
+			if entry.continuation_of ~= nil then
+				agent_probe.apply_continuation_migration(cur_cx, pane, p_id, sid, entry.continuation_of, entry.title)
+			elseif entry.parent_session ~= nil and entry.fork_trigger ~= "task" and entry.fork_synced ~= true then
+				agent_probe.apply_fork_link_sync(cur_cx, pane, p_id, sid, entry.parent_session, entry.title)
+			end
 		end
 		return
 	end
 	continuation_cache[sid_key] = { status = "inflight" }
 
-	omp.read_session_continuation(
+	omp.read_session_lineage(
 		session_file,
 		get_runtime().process_run(),
 		get_runtime().fs_read(),
 		get_runtime().json_decode(),
-		function(read_ok: boolean, continuation_of: string?, header_title: string?, cb_cx: WindowCx?)
-			if not read_ok then
+		function(read_ok: boolean, lineage: omp.SessionLineage?, cb_cx: WindowCx?)
+			if not read_ok or lineage == nil then
 				continuation_cache[sid_key] = nil
 				return
 			end
 
-			local cont_key = text.normalize_session_id(continuation_of)
-			local valid_cont = if cont_key and cont_key ~= sid_key then continuation_of else nil
+			local cont_key = text.normalize_session_id(lineage.continuation_of)
+			local valid_cont = if cont_key and cont_key ~= sid_key then lineage.continuation_of else nil
+			local parent_key = text.normalize_session_id(lineage.parent_session)
+			local valid_parent = if parent_key and parent_key ~= sid_key then lineage.parent_session else nil
+			local header_title = lineage.title
+			local fork_trigger = lineage.fork_trigger
 			continuation_cache[sid_key] = {
 				status = "resolved",
 				continuation_of = valid_cont,
+				parent_session = valid_parent,
+				fork_trigger = fork_trigger,
 				title = header_title,
 			}
-			if not valid_cont then
-				return
-			end
 
 			local active_cx = cb_cx or cur_cx
 			if not active_cx then
 				return
 			end
-			agent_probe.apply_continuation_migration(active_cx, pane, p_id, sid, valid_cont, header_title)
+			if valid_cont ~= nil then
+				agent_probe.apply_continuation_migration(active_cx, pane, p_id, sid, valid_cont, header_title)
+			elseif valid_parent ~= nil and fork_trigger ~= "task" then
+				agent_probe.apply_fork_link_sync(active_cx, pane, p_id, sid, valid_parent, header_title)
+			end
 		end
 	)
 end

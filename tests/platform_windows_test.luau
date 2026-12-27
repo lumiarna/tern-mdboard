@@ -433,33 +433,38 @@ test("Two-tier JSONL header reading: 64 KiB bounded fs_read fast path + POSIX/Wi
 	equal((batch_titles :: any)[large_p], "超大50MB会话标题 ==> 含特殊字符", "oversized file resolved via Windows L2 streaming reader")
 	equal((batch_titles :: any)[missing_p], nil, "missing file skipped cleanly")
 
-	-- 2. Windows `read_session_continuation` 遇到 >64 KiB 大文件时，走 L2 流式读前 4 行提取 continuationOf 与 title
-	local cont_ok: boolean? = nil
-	local cont_of: string? = nil
-	local cont_title: string? = nil
-	omp.read_session_continuation(
+	-- 2. Windows `read_session_lineage` 遇到 >64 KiB 大文件时，走 L2 流式读前 4 行提取 continuationOf、parentSession、forkTrigger 与 title
+	local lineage_ok: boolean? = nil
+	local lineage_res: omp.SessionLineage? = nil
+	omp.read_session_lineage(
 		large_p,
 		function(_argv, opts, cb)
-			equal(opts and opts.stdin, large_p .. "\n", "continuation L2 passes large path via stdin")
+			equal(opts and opts.stdin, large_p .. "\n", "lineage L2 passes large path via stdin")
 			local stdout = table.concat({
 				"==> 1 <==",
 				'{"type":"title","title":"大文件续接标题"}',
-				'{"type":"session","id":"new-id","continuationOf":"old-id"}',
+				'{"type":"session","id":"new-id","continuationOf":"old-id","parentSession":"C:\\\\sess\\\\2026-12-27T00-00-00-000Z_11111111-1111-4111-8111-111111111111.jsonl","forkTrigger":"fork"}',
 				"<<END:1>>",
 			}, "\r\n")
 			cb({ status = 0, stdout = stdout, stderr = "", timed_out = false }, nil)
 		end,
 		mock_fs_read,
 		tern.json.decode,
-		function(ok_r, c_of, c_title)
-			cont_ok = ok_r
-			cont_of = c_of
-			cont_title = c_title
+		function(ok_r, lineage)
+			lineage_ok = ok_r
+			lineage_res = lineage
 		end
 	)
-	equal(cont_ok, true, "Windows L2 continuation read succeeded")
-	equal(cont_of, "old-id", "continuationOf extracted from >64 KiB file")
-	equal(cont_title, "大文件续接标题", "title extracted from >64 KiB file")
+	equal(lineage_ok, true, "Windows L2 lineage read succeeded")
+	assert(lineage_res ~= nil, "lineage table returned")
+	equal((lineage_res :: any).continuation_of, "old-id", "continuationOf extracted from >64 KiB file")
+	equal(
+		(lineage_res :: any).parent_session,
+		"11111111-1111-4111-8111-111111111111",
+		"parentSession UUID extracted from Windows path in >64 KiB file"
+	)
+	equal((lineage_res :: any).fork_trigger, "fork", "forkTrigger extracted from >64 KiB file")
+	equal((lineage_res :: any).title, "大文件续接标题", "title extracted from >64 KiB file")
 
 	-- 3. POSIX L2 溢出：使用 `head -n <lines> -- <path>` 解析多行头部
 	local posix_gw = system_posix.new({ os_name = "macos" })

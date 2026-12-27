@@ -3089,7 +3089,7 @@ test("start-session re-validates target Tern Session across timer hops and abort
 	tern.fs.remove(root)
 end)
 
-test("commands: continuationOf migrates card session pointer in-place while parentSession-only fork does not", function()
+test("commands: continuationOf migrates card session pointer in-place while parentSession fork appends link", function()
 	local root = "/tmp/tern-board-continuation-migrate-" .. tostring(os.time())
 	pcall(tern.fs.mkdir, root)
 	local repo = root .. "/repo"
@@ -3234,7 +3234,7 @@ test("commands: continuationOf migrates card session pointer in-place while pare
 		end,
 	})
 
-	-- 1. Probe migrates T1 in-place from old_sid_1 -> new_sid_1, and ignores parentSession-only fork_sid_2
+	-- 1. Probe migrates T1 in-place from old_sid_1 -> new_sid_1, and appends parentSession fork_sid_2 to T2
 	agent_probe.probe_all_agent_pane_links(fake_cx, true)
 	equal(head_calls, 2, "bounded fs_read called once per unlinked pane on first probe")
 	equal(command_env.panes.linked_task_by_pane[9201], "T1", "continuation pane 9201 linked to T1")
@@ -3262,11 +3262,12 @@ test("commands: continuationOf migrates card session pointer in-place while pare
 	equal((segs_9201 :: any)[2].text, "新建 Worktree", "segment 2 is 新建 Worktree")
 	equal((segs_9201 :: any)[3].text, "完成任务", "segment 3 is 完成任务")
 
-	-- Fork-only pane 9202 is NOT migrated
-	equal(command_env.panes.linked_task_by_pane[9202], nil, "parentSession-only fork pane remains unlinked")
-	equal(tabs_list[2].color, nil, "fork tab remains uncolored")
-	assert(updated_note:find(old_sid_2, 1, true) ~= nil, "T2 keeps its original session ID")
-	assert(updated_note:find(fork_sid_2, 1, true) == nil, "fork session ID not written to T2")
+	-- Fork pane 9202 IS appended to T2 while keeping old_sid_2 intact
+	equal(command_env.panes.linked_task_by_pane[9202], "T2", "parentSession fork pane 9202 linked to T2")
+	equal(command_env.panes.live_panes[fork_sid_2:lower()], 9202, "fork session ID bound in live_panes")
+	equal(tabs_list[2].color, "blue", "fork tab colored blue for Doing")
+	assert(updated_note:find("💬 " .. old_sid_2 .. " Task Two Session", 1, true) ~= nil, "T2 keeps its original session ID")
+	assert(updated_note:find("💬 " .. fork_sid_2 .. " Forked task", 1, true) ~= nil, "fork session ID appended to T2 with title")
 
 	-- 2. Re-probing does NOT invoke `head` again (T1 now hits O(1) board match; fork_sid_2 is cached)
 	agent_probe.probe_all_agent_pane_links(fake_cx, true)
@@ -3437,6 +3438,271 @@ test("commands: continuationOf migrates card session pointer in-place while pare
 
 	state.projects_by_pid = prev_by_pid
 	state.projects_by_root = prev_by_root
+	command_env.panes.omp_agent_panes = prev_omp
+	command_env.panes.pane_session_ids = prev_sids
+	command_env.panes.linked_task_by_pane = prev_linked
+	command_env.panes.live_panes = prev_live
+	command_env.panes.managed_tab_colors = prev_managed
+	tern.fs.remove(root)
+end)
+
+test("commands: fork sync handles forkTrigger variants, path parentSession, worktree branch, Done lane preservation, and once-per-runtime guard", function()
+	local root = "/tmp/tern-board-fork-sync-" .. tostring(os.time())
+	pcall(tern.fs.remove, root)
+	tern.fs.mkdir(root)
+	local repo = root .. "/repo"
+	local wt_dir = root .. "/repo-wt-feat"
+	local note_path = repo .. "/tasks.md"
+	local sess_dir = root .. "/sessions"
+	tern.fs.mkdir(repo)
+	tern.fs.mkdir(wt_dir)
+	tern.fs.mkdir(sess_dir)
+
+	local base_doing = "11111111-1111-4111-8111-111111111111"
+	local base_done = "22222222-2222-4222-8222-222222222222"
+	local fork_explicit = "33333333-3333-4333-8333-333333333333"
+	local fork_edit_path = "44444444-4444-4444-8444-444444444444"
+	local fork_task_sub = "55555555-5555-4555-8555-555555555555"
+	local fork_done_sid = "66666666-6666-4666-8666-666666666666"
+
+	local f_explicit = sess_dir .. "/2026-12-27T01-00-00-000Z_" .. fork_explicit .. ".jsonl"
+	local f_edit = sess_dir .. "/2026-12-27T01-01-00-000Z_" .. fork_edit_path .. ".jsonl"
+	local f_sub = sess_dir .. "/2026-12-27T01-02-00-000Z_" .. fork_task_sub .. ".jsonl"
+	local f_done = sess_dir .. "/2026-12-27T01-03-00-000Z_" .. fork_done_sid .. ".jsonl"
+
+	-- 1) Explicit fork in worktree cwd, title on session line
+	tern.fs.write(
+		f_explicit,
+		'{"type":"title","v":1}\n'
+			.. '{"type":"session","id":"'
+			.. fork_explicit
+			.. '","parentSession":"'
+			.. base_doing
+			.. '","forkTrigger":"fork","title":"WT Fork Title","cwd":"'
+			.. wt_dir
+			.. '"}\n'
+	)
+	-- 2) Edit fork with full .jsonl path in parentSession, no title
+	tern.fs.write(
+		f_edit,
+		'{"type":"session","id":"'
+			.. fork_edit_path
+			.. '","parentSession":"/tmp/old/2026-12-27T00-00-00-000Z_'
+			.. base_doing
+			.. '.jsonl","forkTrigger":"edit","cwd":"'
+			.. repo
+			.. '"}\n'
+	)
+	-- 3) Subagent forkTrigger == "task" must be ignored
+	tern.fs.write(
+		f_sub,
+		'{"type":"title","v":1,"title":"Subagent"}\n'
+			.. '{"type":"session","id":"'
+			.. fork_task_sub
+			.. '","parentSession":"'
+			.. base_doing
+			.. '","forkTrigger":"task","cwd":"'
+			.. repo
+			.. '"}\n'
+	)
+	-- 4) Fork from a Done task must append link without reopening Done
+	tern.fs.write(
+		f_done,
+		'{"type":"title","v":1,"title":"Post-done question"}\n'
+			.. '{"type":"session","id":"'
+			.. fork_done_sid
+			.. '","parentSession":"'
+			.. base_done
+			.. '","forkTrigger":"fork","cwd":"'
+			.. repo
+			.. '"}\n'
+	)
+
+	local note_initial = table.concat({
+		"- [/] Active Task 🆔 F1",
+		"    💬 " .. base_doing .. " Original Doing",
+		"- [x] Finished Task ✅ 2026-12-20 🆔 F2",
+		"    💬 " .. base_done .. " Original Done",
+	}, "\n") .. "\n"
+
+	local cfg: config.BoardConfig = {
+		pid = "pid-fork-sync",
+		name = "ForkRepo",
+		root = repo,
+		scan_paths = { repo },
+		scan_interval_ms = 60000,
+		inbox_path = note_path,
+		exclude_tag_keys = {},
+		agent_cwd = repo,
+	}
+	local proj = state.new_project_state(cfg)
+	seed_source_note(proj, note_path, note_initial)
+
+	local prev_by_pid = state.projects_by_pid
+	local prev_by_root = state.projects_by_root
+	local prev_wt_index = state.worktree_index
+	local prev_omp = command_env.panes.omp_agent_panes
+	local prev_sids = command_env.panes.pane_session_ids
+	local prev_linked = command_env.panes.linked_task_by_pane
+	local prev_live = command_env.panes.live_panes
+	local prev_managed = command_env.panes.managed_tab_colors
+
+	local wt_index_mod = require("../lib/domain/worktree_index")
+	local wt_idx = wt_index_mod.new()
+	wt_index_mod.upsert(wt_idx, { path = wt_dir, main_root = repo, branch = "feat/wt-fork" })
+
+	state.projects_by_pid = { [cfg.pid] = proj }
+	state.projects_by_root = { [repo] = proj }
+	state.worktree_index = wt_idx
+	command_env.panes.omp_agent_panes = { [9300] = true, [9301] = true, [9302] = true, [9303] = true, [9304] = true }
+	command_env.panes.pane_session_ids = { [9300] = base_doing:lower() }
+	command_env.panes.linked_task_by_pane = { [9300] = "F1" }
+	command_env.panes.live_panes = { [base_doing:lower()] = 9300 }
+	command_env.panes.managed_tab_colors = {}
+
+	local toasts: { any } = {}
+	local tabs_list = {
+		{ id = 70, color = nil :: string?, panes = { 9300 } },
+		{ id = 71, color = nil :: string?, panes = { 9301 } },
+		{ id = 72, color = nil :: string?, panes = { 9302 } },
+		{ id = 73, color = nil :: string?, panes = { 9303 } },
+		{ id = 74, color = nil :: string?, panes = { 9304 } },
+	}
+	local panes_list = {
+		{ pane = 9300, tab = 70, kind = "agent", cwd = repo, program = "/bin/zsh" },
+		{ pane = 9301, tab = 71, kind = "agent", cwd = wt_dir, program = "/bin/zsh" },
+		{ pane = 9302, tab = 72, kind = "agent", cwd = repo, program = "/bin/zsh" },
+		{ pane = 9303, tab = 73, kind = "agent", cwd = repo, program = "/bin/zsh" },
+		{ pane = 9304, tab = 74, kind = "agent", cwd = repo, program = "/bin/zsh" },
+	}
+	local fake_cx: any = {
+		session = {
+			focused = function()
+				return 9301
+			end,
+			tabs = function()
+				return tabs_list
+			end,
+			panes = function()
+				return panes_list
+			end,
+			pane = function(_self: any, pid: number)
+				for _, p in ipairs(panes_list) do
+					if p.pane == pid then
+						return p
+					end
+				end
+				return nil
+			end,
+		},
+		layout = {
+			color_tab = function(_self: any, tab_id: number, color: string?)
+				for _, t in ipairs(tabs_list) do
+					if t.id == tab_id then
+						t.color = color
+						break
+					end
+				end
+			end,
+		},
+		toast = function(_self: any, level: any, title: any, detail: any)
+			table.insert(toasts, { level = level, title = title, detail = detail })
+		end,
+	}
+
+	command_env.set_hooks({
+		register_or_refresh_project = function()
+			return proj, nil
+		end,
+		resolve_active_project = function()
+			return proj
+		end,
+		run_project_scan = function() end,
+		draft_manager = nil :: any,
+		fs_read = function(path: string, max_bytes: number?): string
+			return tern.fs.read(path, max_bytes)
+		end,
+		process_run = function(argv: { string }, _opts: any, cb: any)
+			if argv[2] == "inspect" then
+				cb({
+					status = 0,
+					stdout = tern.json.encode({
+						panes = {
+							{ pane = 9301, omp_session_file = f_explicit },
+							{ pane = 9302, omp_session_file = f_edit },
+							{ pane = 9303, omp_session_file = f_sub },
+							{ pane = 9304, omp_session_file = f_done },
+						},
+					}),
+					stderr = "",
+					timed_out = false,
+				}, fake_cx)
+			end
+		end,
+	})
+
+	agent_probe.probe_all_agent_pane_links(fake_cx, true)
+
+	local disk_after = tern.fs.read(note_path)
+	-- Explicit fork in worktree appends branch + session.title while keeping parent session and original pane live
+	assert(
+		disk_after:find("💬 " .. base_doing .. " Original Doing", 1, true) ~= nil,
+		"parent session link preserved on F1"
+	)
+	assert(
+		disk_after:find("💬 " .. fork_explicit .. " 🌿 feat/wt-fork WT Fork Title", 1, true) ~= nil,
+		"worktree fork appended with branch and title"
+	)
+	equal(command_env.panes.linked_task_by_pane[9300], "F1", "original pane 9300 stays linked to F1")
+	equal(command_env.panes.live_panes[base_doing:lower()], 9300, "original pane stays in live_panes")
+	equal(command_env.panes.linked_task_by_pane[9301], "F1", "worktree fork pane 9301 linked to F1")
+	equal(command_env.panes.live_panes[fork_explicit:lower()], 9301, "worktree fork bound in live_panes")
+
+	-- Edit fork with .jsonl path parentSession in main repo omits branch and title
+	assert(
+		disk_after:find("    💬 " .. fork_edit_path .. "\n", 1, true) ~= nil,
+		"path-format edit fork appended without branch or title"
+	)
+	equal(command_env.panes.linked_task_by_pane[9302], "F1", "edit fork pane 9302 linked to F1")
+
+	-- Subagent forkTrigger == "task" is ignored
+	assert(disk_after:find(fork_task_sub, 1, true) == nil, "subagent task fork not written to disk")
+	equal(command_env.panes.linked_task_by_pane[9303], nil, "subagent pane remains unlinked")
+
+	-- Done task keeps [x] lane and ✅ date, no toast emitted
+	assert(
+		disk_after:find("- [x] Finished Task ✅ 2026-12-20 🆔 F2", 1, true) ~= nil,
+		"Done task lane and completion date preserved"
+	)
+	assert(
+		disk_after:find("💬 " .. base_done .. " Original Done", 1, true) ~= nil,
+		"Done task parent session preserved"
+	)
+	assert(
+		disk_after:find("💬 " .. fork_done_sid .. " Post-done question", 1, true) ~= nil,
+		"Done task fork session appended"
+	)
+	equal(command_env.panes.linked_task_by_pane[9304], "F2", "Done fork pane 9304 linked to F2")
+	equal(#toasts, 0, "fork auto-sync is silent without toasts")
+
+	-- Anti-zombie guard (D5): manually removing fork_explicit from F1 does NOT re-append on subsequent probes
+	local escaped_explicit = fork_explicit:gsub("%-", "%%-")
+	local without_explicit = disk_after:gsub("    💬 " .. escaped_explicit .. "[^\n]*\n", "")
+	assert(without_explicit:find(fork_explicit, 1, true) == nil, "removed fork_explicit from note")
+	seed_source_note(proj, note_path, without_explicit)
+	command_env.panes.linked_task_by_pane[9301] = nil
+
+	agent_probe.probe_agent_pane_link(fake_cx, 9301, true)
+	local disk_reprobed = tern.fs.read(note_path)
+	assert(
+		disk_reprobed:find(fork_explicit, 1, true) == nil,
+		"manually removed fork session is not re-appended in same runtime"
+	)
+	equal(command_env.panes.linked_task_by_pane[9301], nil, "manually unlinked fork pane stays unlinked")
+
+	state.projects_by_pid = prev_by_pid
+	state.projects_by_root = prev_by_root
+	state.worktree_index = prev_wt_index
 	command_env.panes.omp_agent_panes = prev_omp
 	command_env.panes.pane_session_ids = prev_sids
 	command_env.panes.linked_task_by_pane = prev_linked

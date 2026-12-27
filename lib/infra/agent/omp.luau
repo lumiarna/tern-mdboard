@@ -231,16 +231,38 @@ function omp.parse_session_id_from_filename(name: string): string?
 end
 
 
--- 解析 `.jsonl` 前若干行中的 `title` 与 `session` 元数据
+-- 归一化 `parentSession` 字段：兼容纯 UUID 字符串与完整 `.jsonl` 会话文件路径。
+local function normalize_parent_session_id(raw_parent: any): string?
+	if type(raw_parent) ~= "string" then
+		return nil
+	end
+	local trimmed = text.trim(raw_parent)
+	if trimmed == "" then
+		return nil
+	end
+	if trimmed:sub(-6):lower() == ".jsonl" or trimmed:find("[/\\]") ~= nil then
+		local base = path_util.basename(trimmed)
+		local uuid = omp.parse_session_id_from_filename(base)
+		if uuid and uuid ~= "" then
+			return uuid
+		end
+		return nil
+	end
+	return trimmed
+end
+
+-- 解析 `.jsonl` 前若干行中的 `title` 与 `session` 元数据（含 `continuationOf`、`parentSession`、`forkTrigger`）
 function omp.parse_session_header_text(
 	raw: string,
 	json_decode: (string) -> any
-): (string?, string?, string, string?, string?)
+): (string?, string?, string, string?, string?, string?, string?)
 	local head = raw:sub(1, math.min(#raw, const.HEADER_READ_MAX_BYTES))
 	local title: string? = nil
 	local sid: string? = nil
 	local session_cwd: string? = nil
 	local continuation_of: string? = nil
+	local parent_session: string? = nil
+	local fork_trigger: string? = nil
 	local pos = 1
 	local line_count = 0
 
@@ -260,6 +282,12 @@ function omp.parse_session_header_text(
 					if type(obj.id) == "string" and obj.id ~= "" then
 						sid = obj.id
 					end
+					if title == nil and type(obj.title) == "string" then
+						local cleaned = text.trim((obj.title:gsub("[\r\n]+", " ")))
+						if cleaned ~= "" then
+							title = cleaned
+						end
+					end
 					if type(obj.cwd) == "string" and text.trim(obj.cwd) ~= "" then
 						session_cwd = path_util.normalize(text.trim(obj.cwd))
 					end
@@ -267,6 +295,16 @@ function omp.parse_session_header_text(
 						local cont = text.trim(obj.continuationOf)
 						if cont ~= "" then
 							continuation_of = cont
+						end
+					end
+					local parsed_parent = normalize_parent_session_id(obj.parentSession)
+					if parsed_parent ~= nil then
+						parent_session = parsed_parent
+					end
+					if type(obj.forkTrigger) == "string" then
+						local ft = text.trim(obj.forkTrigger)
+						if ft ~= "" then
+							fork_trigger = ft
 						end
 					end
 				end
@@ -278,7 +316,7 @@ function omp.parse_session_header_text(
 		pos = nl + 1
 	end
 
-	return title, sid, head, session_cwd, continuation_of
+	return title, sid, head, session_cwd, continuation_of, parent_session, fork_trigger
 end
 
 local function is_not_found_fs_error(err: any): boolean
@@ -296,19 +334,20 @@ local function try_fast_read_header(
 	path: string,
 	fs_read: ((string, number?) -> string)?,
 	json_decode: (string) -> any
-): (boolean, boolean, string?, string?, string?, string?, string?)
+): (boolean, boolean, string?, string?, string?, string?, string?, string?, string?)
 	if fs_read == nil then
-		return false, false, nil, nil, nil, nil, nil
+		return false, false, nil, nil, nil, nil, nil, nil, nil
 	end
 	local ok, raw = pcall(fs_read, path, const.HEADER_FAST_READ_MAX_BYTES)
 	if ok and type(raw) == "string" then
 		if raw == "" then
-			return true, false, nil, nil, "", nil, nil
+			return true, false, nil, nil, "", nil, nil, nil, nil
 		end
-		local title, sid, head, session_cwd, continuation_of = omp.parse_session_header_text(raw, json_decode)
-		return true, false, title, sid, head, session_cwd, continuation_of
+		local title, sid, head, session_cwd, continuation_of, parent_session, fork_trigger =
+			omp.parse_session_header_text(raw, json_decode)
+		return true, false, title, sid, head, session_cwd, continuation_of, parent_session, fork_trigger
 	end
-	return false, is_not_found_fs_error(raw), nil, nil, nil, nil, nil
+	return false, is_not_found_fs_error(raw), nil, nil, nil, nil, nil, nil, nil
 end
 
 -- 同步有界读取 `.jsonl` 文件头（严格传入 `HEADER_FAST_READ_MAX_BYTES`，避免同步无界读取大文件）。
@@ -316,12 +355,13 @@ function omp.read_session_header(
 	path: string,
 	fs_read: (string, number?) -> string,
 	json_decode: (string) -> any
-): (string?, string?, string?, string?, string?)
-	local ok_read, _, title, sid, head, session_cwd, continuation_of = try_fast_read_header(path, fs_read, json_decode)
+): (string?, string?, string?, string?, string?, string?, string?)
+	local ok_read, _, title, sid, head, session_cwd, continuation_of, parent_session, fork_trigger =
+		try_fast_read_header(path, fs_read, json_decode)
 	if not ok_read then
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil
 	end
-	return title, sid, head, session_cwd, continuation_of
+	return title, sid, head, session_cwd, continuation_of, parent_session, fork_trigger
 end
 
 -- 两级读取首行标题：先走 L1 有界 `fs_read(path, 64 KiB)` 零进程快路径；超大文件回退 L2 `SystemGateway.read_file_heads` 跨平台异步流式读头。
@@ -352,20 +392,38 @@ function omp.read_first_line_title(
 	cb(nil, nil)
 end
 
-function omp.read_session_continuation(
+export type SessionLineage = {
+	continuation_of: string?,
+	parent_session: string?,
+	fork_trigger: string?,
+	title: string?,
+}
+
+function omp.read_session_lineage(
 	path: string,
 	process_run: ProcessRunFn?,
 	fs_read: ((string, number?) -> string)?,
 	json_decode: (string) -> any,
-	cb: (read_ok: boolean, continuation_of: string?, title: string?, cx: any) -> ()
+	cb: (read_ok: boolean, lineage: SessionLineage?, cx: any) -> ()
 )
-	local ok_fast, missing, title, _, head, _, continuation_of = try_fast_read_header(path, fs_read, json_decode)
+	local ok_fast, missing, title, _, head, _, continuation_of, parent_session, fork_trigger =
+		try_fast_read_header(path, fs_read, json_decode)
 	if ok_fast then
-		cb(head ~= nil and head ~= "", continuation_of, title, nil)
+		local has_head = head ~= nil and head ~= ""
+		if has_head then
+			cb(true, {
+				continuation_of = continuation_of,
+				parent_session = parent_session,
+				fork_trigger = fork_trigger,
+				title = title,
+			}, nil)
+		else
+			cb(false, nil, nil)
+		end
 		return
 	end
 	if missing then
-		cb(false, nil, nil, nil)
+		cb(false, nil, nil)
 		return
 	end
 	if process_run ~= nil and platform_gateway ~= nil then
@@ -376,10 +434,20 @@ function omp.read_session_continuation(
 			function(heads, cx)
 				local raw_head = heads[path]
 				if type(raw_head) == "string" and raw_head ~= "" then
-					local h_title, _, parsed_head, _, h_cont = omp.parse_session_header_text(raw_head, json_decode)
-					cb(parsed_head ~= "", h_cont, h_title, cx)
+					local h_title, _, parsed_head, _, h_cont, h_parent, h_ft =
+						omp.parse_session_header_text(raw_head, json_decode)
+					if parsed_head ~= "" then
+						cb(true, {
+							continuation_of = h_cont,
+							parent_session = h_parent,
+							fork_trigger = h_ft,
+							title = h_title,
+						}, cx)
+					else
+						cb(false, nil, cx)
+					end
 				else
-					cb(false, nil, nil, cx)
+					cb(false, nil, cx)
 				end
 			end
 		)
@@ -387,7 +455,7 @@ function omp.read_session_continuation(
 			return
 		end
 	end
-	cb(false, nil, nil, nil)
+	cb(false, nil, nil)
 end
 
 function omp.snapshot_session_files(
