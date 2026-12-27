@@ -216,7 +216,7 @@ local function prompt_resolve_scan_conflicts(
 			#conflicts,
 			stats.total_entries
 		),
-		icon = "refresh",
+		icon = "repeat",
 		action = "confirm",
 		items = items,
 	}):next(function(choice: PickItem?, _err: string?, pick_cx: WindowCx?)

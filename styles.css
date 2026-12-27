@@ -266,9 +266,37 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
    看板主画布与顶部工具栏 (`plugin.mdboard.main`)
    ============================================================================ */
 
-.sf-main[data-surface="plugin.mdboard.main"] { --sf-block-gap: 12px; padding: 10px 20px 20px; }
-.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar"] { gap: 8px; padding-bottom: 2px; border-bottom: none; }
-.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] { flex-wrap: nowrap; align-items: center; min-height: 28px; gap: 8px 10px; min-width: 0; }
+/* 外壳：main 根节点即 .sf-main 本身，清零内边距/行距，顶栏 position: sticky 吸顶 + 正文容器 */
+.sf-main[data-surface="plugin.mdboard.main"] {
+	padding: 0;
+	gap: 0;
+	--sf-block-gap: 0px;
+	background: var(--bg-2);
+}
+.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar"] {
+	position: sticky;
+	top: 0;
+	z-index: 10;
+	flex: 0 0 auto;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	height: 49px;
+	box-sizing: border-box;
+	padding: 0 20px;
+	gap: 0;
+	background: var(--bg-4);
+	border-bottom: 1px solid var(--l1);
+}
+.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.body-scroll"] {
+	flex: 1 1 auto;
+	min-height: 0;
+	padding: 16px 20px 28px;
+	gap: 12px;
+	--sf-block-gap: 12px;
+	box-sizing: border-box;
+}
+.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] { flex-wrap: nowrap; align-items: center; width: 100%; min-height: 28px; gap: 8px 10px; min-width: 0; }
 /* 窄宽工具栏：AI 折叠为纯图标按钮并保持单行（≤1300px） */
 @media (max-width: 1300px) {
 	.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] {
@@ -279,13 +307,13 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 		flex-shrink: 1;
 		gap: 4px;
 	}
-	.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] [data-role="board.toolbar-right"] > button.sf-button:nth-of-type(3) {
+	.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] [data-role="board.toolbar-right"] > [data-role="board.ai-prio-btn"] {
 		width: 28px;
 		min-width: 28px;
 		padding: 0;
 		justify-content: center;
 	}
-	.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] [data-role="board.toolbar-right"] > button.sf-button:nth-of-type(3) .sf-btn-label {
+	.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] [data-role="board.toolbar-right"] > [data-role="board.ai-prio-btn"] .sf-btn-label {
 		display: none;
 	}
 	.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] [data-role="board.search"] {
@@ -305,9 +333,10 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 	font-weight: 600;
 	line-height: 1.3;
 	letter-spacing: -0.015em;
+	color: var(--t1);
 }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-sub"] { flex-wrap: nowrap; align-items: center; gap: 6px 10px; }
-.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-right"] { margin-left: auto; flex-wrap: nowrap; align-items: center; gap: 6px; flex-shrink: 0; }
+.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-right"] { margin-left: auto; flex-wrap: nowrap; align-items: center; gap: 8px; flex-shrink: 0; }
 :is(.sf-main, .sf-layer)[data-surface="plugin.mdboard.main"] [data-role~="board.tb-group"] { flex: 0 0 auto; align-items: center; gap: 7px; font-variant-numeric: tabular-nums; }
 :is(.sf-main, .sf-layer)[data-surface="plugin.mdboard.main"] [data-role~="board.tb-label"] { color: var(--t3); font-size: 12px; white-space: nowrap; }
 
@@ -740,8 +769,16 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
    AI 排优先级与项目配置弹窗
    ============================================================================ */
 
+/* 模态遮罩加深（与 Stow、Agent Nexus 共用同一压暗透明度，防止底层文字干扰） */
+.sf-layer[data-surface="plugin.mdboard.main"] .sf-overlay.modal {
+	--dim: light-dark(color-mix(in srgb, var(--plate-dark) 28%, transparent), color-mix(in srgb, var(--plate-dark) 58%, transparent));
+}
+.sf-layer[data-surface="plugin.mdboard.main"] .sf-overlay.modal > .sf-ov-dim {
+	background-color: light-dark(color-mix(in srgb, var(--plate-dark) 20%, transparent), color-mix(in srgb, var(--plate-dark) 52%, transparent));
+}
+
 .sf-layer[data-surface="plugin.mdboard.main"] [data-role="board.modal-ai-prioritize"] .sf-ov-body { gap: 12px; }
-.sf-layer[data-surface="plugin.mdboard.main"] [data-role="board.modal-ai-prioritize"] .sf-buttons { --seg-h: 24px; --seg-px: 10px; --seg-fs: 12px; }
+.sf-layer[data-surface="plugin.mdboard.main"] [data-role="board.modal-ai-prioritize"] .sf-buttons { --seg-h: 24px; --seg-px: 9px; --seg-fs: 12px; }
 .sf-layer[data-surface="plugin.mdboard.main"] [data-role="board.ai-hint"] { align-items: center; gap: 7px; padding: 8px 10px; border-radius: 8px; background-color: var(--fill-1); font-size: 12px; }
 .sf-layer[data-surface="plugin.mdboard.main"] [data-role="board.ai-hint-icon"],
 .sf-layer[data-surface="plugin.mdboard.main"] [data-role="board.ai-hint-icon"] .ico { width: 13px; height: 13px; flex: 0 0 13px; }

@@ -474,8 +474,9 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 		key = "search-input",
 		text = ui_state.search,
 		cursor = search_cursor,
-		placeholder = "筛选",
+		placeholder = "搜索任务…",
 		icon = "search",
+		keys = { "/" },
 		clear = true,
 		role = "board.search",
 		actions = { click = "focus-search" },
@@ -502,26 +503,19 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 		search_box,
 		ui.button("", {
 			key = "btn-sync",
-			icon = "refresh",
+			icon = "repeat",
 			busy = is_syncing,
 			size = "md",
 			variant = "quiet",
 			title = "同步",
 			actions = { click = "sync-project" },
 		}),
-		ui.button("", {
-			key = "btn-config",
-			icon = "settings",
-			size = "md",
-			variant = "quiet",
-			title = "配置",
-			actions = { click = "open-config-editor" },
-		}),
 		ui.button(ai_btn_label, {
 			key = "btn-ai-prio",
 			icon = ai_btn_icon,
 			size = "md",
 			variant = "quiet",
+			role = "board.ai-prio-btn",
 			title = "调用 AI 分析当前任务并生成优先级建议（预览确认后写回）",
 			actions = { click = "open-ai-prioritize" },
 		}),
@@ -533,10 +527,19 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 			title = "在当前项目新建任务",
 			actions = { click = "add-task" },
 		}),
+		ui.button("", {
+			key = "btn-config",
+			icon = "gear",
+			size = "md",
+			variant = "quiet",
+			on = (ui_state.modal == "config_editor"),
+			title = "配置",
+			actions = { click = "open-config-editor" },
+		}),
 	}
 
 	local top_row_items: { any } = {
-		with_props(ui.text({ ui.span(ui_state.project_name, "title") }), { role = "board.tb-title" }),
+		with_props(ui.text({ ui.span(ui_state.project_name) }), { role = "board.tb-title" }),
 		view_group,
 	}
 	if slice_group ~= nil then
@@ -570,7 +573,7 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 				"待分配 ID: " .. tostring(proj.unassigned_id_count) .. "（点击同步）",
 				{
 					key = "sub-sync-unassigned",
-					icon = "refresh",
+					icon = "repeat",
 					size = "sm",
 					variant = "quiet",
 					tone = "warning",
@@ -637,11 +640,11 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 		)
 	end
 
-	local toolbar_rows: { any } = { top_row }
-	if #sub_items > 0 then
-		table.insert(toolbar_rows, with_props(ui.row(sub_items), { key = "toolbar-sub", role = "board.toolbar-sub" }))
-	end
-	return with_props(ui.col(toolbar_rows), { key = "toolbar", role = "board.toolbar" })
+	local topbar = with_props(ui.col({ top_row }), { key = "toolbar", role = "board.toolbar" })
+	local sub_bar: any? = if #sub_items > 0
+		then with_props(ui.row(sub_items), { key = "toolbar-sub", role = "board.toolbar-sub" })
+		else nil
+	return topbar, sub_bar
 end
 
 -- ============================================================================
@@ -1037,7 +1040,7 @@ local function build_date_view(
 				}),
 				ui.button("同步任务", {
 					key = "empty-sync-project",
-					icon = "refresh",
+					icon = "repeat",
 					size = "sm",
 					busy = is_syncing,
 					actions = { click = "sync-project" },
@@ -2426,7 +2429,7 @@ function board_view.build(
 	ui_state: BoardUiState
 ): { main: any, dock: any?, layer: any? }
 	local targets = board_cards.compute_date_targets(proj.today)
-	local toolbar = build_toolbar(ui, proj, ui_state)
+	local toolbar, sub_bar = build_toolbar(ui, proj, ui_state)
 	local body: any
 	local force_config_overlay = (ui_state.missing_config == true or ui_state.scan_paths_error ~= nil)
 	if force_config_overlay then
@@ -2451,8 +2454,15 @@ function board_view.build(
 		table.insert(layer_nodes, build_task_editor_overlay(ui, proj.today, ui_state.task_editor_state, ui_state.cols))
 	end
 
+	local body_children: { any } = {}
+	if sub_bar ~= nil then
+		table.insert(body_children, sub_bar)
+	end
+	table.insert(body_children, body)
+	local body_scroll = with_props(ui.col(body_children), { key = "body-scroll", role = "board.body-scroll" })
+
 	return {
-		main = ui.col({ toolbar, body }),
+		main = with_props(ui.col({ toolbar, body_scroll }), { role = "board.shell" }),
 		dock = nil,
 		layer = if #layer_nodes > 0 then ui.col(layer_nodes) else nil,
 	}

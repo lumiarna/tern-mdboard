@@ -596,7 +596,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 				footer_buttons,
 				ui.button("重新检查配置", {
 					key = "cfg-recheck",
-					icon = "refresh",
+					icon = "repeat",
 					size = "md",
 					variant = "default",
 					disabled = state.saving or is_cleaning,
