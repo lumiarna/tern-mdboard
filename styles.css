@@ -11,23 +11,23 @@
 #statusline .sl-plugin.on[data-plugin="mdboard"]:hover,
 #statusline .sl-plugin.on[title^="plugin.mdboard."]:hover {
 	color: var(--t1);
-	background-color: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.1));
+	background-color: var(--fill-2);
 }
 #statusline .sl-plugin.on[data-plugin="mdboard"]:active,
 #statusline .sl-plugin.on[title^="plugin.mdboard."]:active {
 	color: var(--t1);
-	background-color: light-dark(rgba(0, 0, 0, 0.13), rgba(255, 255, 255, 0.16));
+	background-color: var(--fill-4);
 	transform: translateY(0.5px);
 }
 #statusline .sl-plugin.on[data-plugin="mdboard"]:focus-visible,
 #statusline .sl-plugin.on[title^="plugin.mdboard."]:focus-visible {
-	outline: 2px solid var(--accent, #2563eb);
+	outline: 2px solid var(--accent);
 	outline-offset: 1px;
 }
 
 /* 竖排标签页：将 Tern 原生标签色点（.tn-tc）改为左侧 3px 彩色竖条，与右侧状态标记及关闭按钮错开 */
 html.tabs-v body .tn-vt .nav-row > .tn-tc,
-html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc {
+html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc { /* tern-lint-ignore: css-unscoped-selector 宿主竖排标签左侧状态条槽位扩展 */
 	display: block;
 	position: absolute;
 	left: 2px;
@@ -74,10 +74,9 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 }
 
 :is(.sf-main, .sf-layer)[data-surface="plugin.mdboard.main"] :is([data-role="board.toolbar-top"] [data-role="board.tb-group"], [data-role="board.card-lane"], [data-role="board.card-dates"], [data-role="board.modal-task-editor"], [data-role="board.modal-ai-prioritize"]) .sf-buttons > .sf-button.on:is(:first-child, :last-child, :not(:first-child), :not(:last-child)) {
-	background-color: var(--seg-on-bg, light-dark(var(--plate-light, #ffffff), var(--bg-6)));
+	background-color: var(--seg-on-bg, light-dark(var(--plate-light), var(--bg-6)));
 	color: var(--seg-on-fg, var(--t1));
-	font-weight: 550;
-	box-shadow: var(--seg-on-sh, 0 1px 2px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.35)), inset 0 0 0 1px light-dark(var(--l1), var(--l2)));
+	box-shadow: var(--seg-on-sh, var(--sel-shadow), inset 0 0 0 1px light-dark(var(--l1), var(--l2)));
 }
 
 :is(.sf-main, .sf-layer)[data-surface="plugin.mdboard.main"] :is([data-role="board.card-done-btn"], [data-role="board.ed-done-btn"]) {
@@ -267,12 +266,9 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
    看板主画布与顶部工具栏 (`plugin.mdboard.main`)
    ============================================================================ */
 
-.sf-main[data-surface="plugin.mdboard.main"] { --sf-block-gap: 12px; padding: 14px 18px 20px; }
+.sf-main[data-surface="plugin.mdboard.main"] { --sf-block-gap: 12px; padding: 10px 20px 20px; }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar"] { gap: 8px; padding-bottom: 2px; border-bottom: none; }
-.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] { flex-wrap: nowrap; align-items: center; gap: 8px 10px; min-width: 0; }
-@media (max-width: 1220px) {
-	.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] { flex-wrap: wrap; }
-}
+.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] { flex-wrap: nowrap; align-items: center; min-height: 28px; gap: 8px 10px; min-width: 0; }
 /* 窄宽工具栏：AI 折叠为纯图标按钮并保持单行（≤1300px） */
 @media (max-width: 1300px) {
 	.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] {
@@ -305,9 +301,12 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 	padding-right: 10px;
 	margin-right: 2px;
 	border-right: 1px solid var(--l1);
+	font-size: 15px;
+	font-weight: 600;
+	line-height: 1.3;
 	letter-spacing: -0.015em;
 }
-.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-sub"] { flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-sub"] { flex-wrap: nowrap; align-items: center; gap: 6px 10px; }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-right"] { margin-left: auto; flex-wrap: nowrap; align-items: center; gap: 6px; flex-shrink: 0; }
 :is(.sf-main, .sf-layer)[data-surface="plugin.mdboard.main"] [data-role~="board.tb-group"] { flex: 0 0 auto; align-items: center; gap: 7px; font-variant-numeric: tabular-nums; }
 :is(.sf-main, .sf-layer)[data-surface="plugin.mdboard.main"] [data-role~="board.tb-label"] { color: var(--t3); font-size: 12px; white-space: nowrap; }
@@ -316,18 +315,17 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 	height: 28px;
 	box-sizing: border-box;
 	align-items: center;
-	background-color: light-dark(rgba(18, 24, 27, 0.06), rgba(255, 255, 255, 0.07));
-	box-shadow: inset 0 0 0 1px light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.04));
-	--seg-r: var(--r-ctl, 8px);
+	background-color: var(--fill-2);
+	box-shadow: inset 0 0 0 1px var(--l1);
+	--seg-r: var(--r-ctl);
 	--seg-h: 24px;
 	--seg-px: 9px;
-	--seg-br: 6px;
+	--seg-br: var(--r-chip);
 	--seg-fs: 12px;
-	--seg-on-bg: light-dark(var(--plate-light, #ffffff), var(--bg-6));
+	--seg-on-bg: light-dark(var(--plate-light), var(--bg-6));
 	--seg-on-fg: var(--t1);
-	--seg-on-sh: 0 1px 2.5px light-dark(rgba(0, 0, 0, 0.11), rgba(0, 0, 0, 0.45)), 0 0 0 1px light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.04));
+	--seg-on-sh: var(--sel-shadow), 0 0 0 1px var(--l1);
 }
-.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] [data-role="board.tb-group"] .sf-buttons > .sf-button:not(.on) { font-weight: 450; }
 
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.tb-checkbox"] {
 	display: inline-flex;
@@ -355,7 +353,7 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.empty-wrap"] { align-items: center; justify-content: center; gap: 10px; width: 100%; padding: 48px 16px 64px; }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.search"] { min-width: 132px; width: 172px; max-width: 240px; height: 28px; min-height: 28px; box-sizing: border-box; flex: 0 1 172px; }
 .sf-main.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.search"] {
-	background-color: light-dark(var(--plate-light, #ffffff), var(--bg-5));
+	background-color: light-dark(var(--plate-light), var(--bg-5));
 	box-shadow: inset 0 0 0 1px light-dark(var(--l2), var(--l2));
 	transition: box-shadow 0.14s var(--ease, ease);
 }
@@ -375,10 +373,10 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 	width: 100%;
 	box-sizing: border-box;
 	min-width: 0;
-	background-color: light-dark(color-mix(in srgb, var(--plate-light, #ffffff) 62%, transparent), color-mix(in srgb, var(--bg-4) 72%, transparent));
+	background-color: light-dark(color-mix(in srgb, var(--plate-light) 62%, transparent), color-mix(in srgb, var(--bg-4) 72%, transparent));
 	border: 1px solid light-dark(var(--l2), color-mix(in srgb, var(--l2) 82%, transparent));
 	box-shadow: none;
-	border-radius: 14px;
+	border-radius: var(--r-card);
 }
 .sf-main[data-surface="plugin.mdboard.main"] .sf-card[data-role~="board.cluster-card"] > .sf-card-head { min-height: 36px; padding: 6px 12px 2px; border-bottom: none; }
 .sf-main[data-surface="plugin.mdboard.main"] .sf-card[data-role~="board.cluster-card"].collapsed > .sf-card-head { padding-bottom: 6px; }
@@ -547,7 +545,7 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 
 .sf-main[data-surface="plugin.mdboard.main"] :is([data-role="board.drag-wrap"], [data-role="board.drag-slot"]) { width: 100%; min-width: 0; gap: 0; align-items: stretch; }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.drag-wrap"] { position: relative; }
-.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.drag-slot"].sf-dragging > .sf-drag-slot { display: none !important; }
+.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.drag-slot"].sf-dragging > .sf-drag-slot { display: none !important; } /* tern-lint-ignore: css-important 覆盖宿主拖拽槽位内联显示 */
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.drag-ghost"] { display: none; pointer-events: none; user-select: none; }
 .sf-main[data-surface="plugin.mdboard.main"] :is([data-role~="board.cluster-card"], [data-role~="board.drop-list"], [data-role~="board.date-section"], [data-role~="board.card"]).sf-drop-at {
 	border-color: var(--accent);
@@ -563,8 +561,8 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 	padding: 9px 11px;
 	border-radius: 10px;
 	border: 1px solid light-dark(color-mix(in srgb, var(--l1) 82%, transparent), color-mix(in srgb, var(--l2) 72%, transparent));
-	background-color: light-dark(var(--plate-light, #ffffff), var(--bg-5));
-	box-shadow: var(--tb-agent-inset, 0 0 rgba(0, 0, 0, 0)), 0 1px 2.5px light-dark(rgba(0, 0, 0, 0.045), rgba(0, 0, 0, 0.28)), inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.75), var(--glass-hi));
+	background-color: light-dark(var(--plate-light), var(--bg-5));
+	box-shadow: var(--tb-agent-inset, 0 0 transparent), 0 1px 2.5px light-dark(color-mix(in srgb, var(--plate-dark) 5%, transparent), color-mix(in srgb, var(--plate-dark) 28%, transparent)), inset 0 1px 0 var(--glass-hi);
 	gap: 4px;
 	transition: background-color 0.14s var(--ease, ease), border-color 0.14s var(--ease, ease), box-shadow 0.14s var(--ease, ease);
 }
@@ -623,7 +621,7 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 	min-width: 22px;
 	padding: 0;
 	border-radius: 6px;
-	background-color: light-dark(var(--plate-light, #ffffff), var(--bg-6));
+	background-color: light-dark(var(--plate-light), var(--bg-6));
 	opacity: 0;
 	pointer-events: none;
 	transition: opacity 0.12s ease, background-color 0.12s ease;
@@ -632,14 +630,14 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.selected"] [data-role="board.card-edit-btn"],
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.card-edit-btn"]:focus-visible { opacity: 1; pointer-events: auto; }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.card"]:hover:not([data-role~="board.selected"]) [data-role="board.card-edit-btn"] {
-	box-shadow: -6px 0 6px light-dark(var(--plate-light, #ffffff), var(--bg-6));
+	box-shadow: -6px 0 6px light-dark(var(--plate-light), var(--bg-6));
 }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.selected"] [data-role="board.card-edit-btn"] { background-color: transparent; }
 
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.card"]:hover {
-	background-color: light-dark(var(--plate-light, #ffffff), var(--bg-6));
+	background-color: light-dark(var(--plate-light), var(--bg-6));
 	border-color: var(--l2);
-	box-shadow: var(--tb-agent-inset, 0 0 rgba(0, 0, 0, 0)), 0 2px 6px light-dark(rgba(0, 0, 0, 0.065), rgba(0, 0, 0, 0.34)), inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.8), var(--glass-hi));
+	box-shadow: var(--tb-agent-inset, 0 0 transparent), 0 2px 6px light-dark(color-mix(in srgb, var(--plate-dark) 7%, transparent), color-mix(in srgb, var(--plate-dark) 34%, transparent)), inset 0 1px 0 var(--glass-hi);
 }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.card"]:focus-visible,
 :is(.sf-main, .sf-layer)[data-surface="plugin.mdboard.main"] .sf-button:focus-visible {
@@ -650,8 +648,8 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.selected"],
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.selected"]:hover {
 	border-color: light-dark(color-mix(in srgb, var(--accent) 42%, var(--l2)), color-mix(in srgb, var(--accent) 45%, var(--l2)));
-	background-color: light-dark(color-mix(in srgb, var(--plate-light, #ffffff) 98%, var(--accent)), color-mix(in srgb, var(--bg-6) 96%, var(--accent)));
-	box-shadow: var(--tb-agent-inset, 0 0 rgba(0, 0, 0, 0)), 0 6px 18px light-dark(rgba(0, 0, 0, 0.085), rgba(0, 0, 0, 0.48)), inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.9), var(--glass-hi));
+	background-color: light-dark(color-mix(in srgb, var(--plate-light) 98%, var(--accent)), color-mix(in srgb, var(--bg-6) 96%, var(--accent)));
+	box-shadow: var(--tb-agent-inset, 0 0 transparent), 0 6px 18px light-dark(color-mix(in srgb, var(--plate-dark) 9%, transparent), color-mix(in srgb, var(--plate-dark) 48%, transparent)), inset 0 1px 0 var(--glass-hi);
 }
 
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.card-done"] {
@@ -689,11 +687,11 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.agent-review"] { --tb-agent-bar: var(--warn); --tb-agent-inset: inset 3px 0 0 var(--tb-agent-bar); }
 .sf-main[data-surface="plugin.mdboard.main"] :is([data-role~="board.agent-waiting"], [data-role~="board.agent-working"], [data-role~="board.agent-idle"], [data-role~="board.agent-review"]),
 .sf-main[data-surface="plugin.mdboard.main"] :is([data-role~="board.agent-waiting"], [data-role~="board.agent-working"], [data-role~="board.agent-idle"], [data-role~="board.agent-review"]):hover {
-	box-shadow: var(--tb-agent-inset), 0 1px 3px light-dark(rgba(0, 0, 0, 0.055), rgba(0, 0, 0, 0.3)), inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.75), var(--glass-hi));
+	box-shadow: var(--tb-agent-inset), 0 1px 3px light-dark(color-mix(in srgb, var(--plate-dark) 6%, transparent), color-mix(in srgb, var(--plate-dark) 30%, transparent)), inset 0 1px 0 var(--glass-hi);
 }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.selected"]:is([data-role~="board.agent-waiting"], [data-role~="board.agent-working"], [data-role~="board.agent-idle"], [data-role~="board.agent-review"]),
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.selected"]:is([data-role~="board.agent-waiting"], [data-role~="board.agent-working"], [data-role~="board.agent-idle"], [data-role~="board.agent-review"]):hover {
-	box-shadow: var(--tb-agent-inset), 0 6px 18px light-dark(rgba(0, 0, 0, 0.085), rgba(0, 0, 0, 0.48)), inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.9), var(--glass-hi));
+	box-shadow: var(--tb-agent-inset), 0 6px 18px light-dark(color-mix(in srgb, var(--plate-dark) 9%, transparent), color-mix(in srgb, var(--plate-dark) 48%, transparent)), inset 0 1px 0 var(--glass-hi);
 }
 
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.card-session-status"] { display: flex; flex-direction: column; align-items: stretch; gap: 4px; margin-top: 2px; min-width: 0; width: 100%; }
@@ -761,7 +759,7 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 .sf-layer[data-surface="plugin.mdboard.main"] [data-role="board.ai-list"] { max-height: 360px; overflow-y: auto; gap: 0; }
 .sf-layer[data-surface="plugin.mdboard.main"] [data-role~="board.ai-row"] { padding: 8px 2px; border-bottom: 1px solid var(--l1); gap: 4px; }
 .sf-layer[data-surface="plugin.mdboard.main"] [data-role~="board.ai-row"]:last-child { border-bottom: none; }
-.sf-layer[data-surface="plugin.mdboard.main"] [data-role~="board.ai-row-dim"] { color: var(--sf-c-muted, var(--t2, #6b7280)); }
+.sf-layer[data-surface="plugin.mdboard.main"] [data-role~="board.ai-row-dim"] { color: var(--sf-c-muted, var(--t2)); }
 .sf-layer[data-surface="plugin.mdboard.main"] :is([data-role="board.ai-row-top"], [data-role="board.ai-row-meta"]) { flex-wrap: wrap; align-items: center; gap: 6px; }
 
 .sf-layer[data-surface="plugin.mdboard.main"] [data-role~="board.modal-config-editor"] .sf-ov-head .sf-head { font-size: 15px; font-weight: 600; }
@@ -852,15 +850,15 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 	box-shadow: none;
 }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.card"]:not([data-role~="board.selected"]):not([data-role~="board.card-done"]):not([data-role~="board.agent-waiting"]) {
-	background-color: light-dark(var(--plate-light, #ffffff), var(--bg-5));
+	background-color: light-dark(var(--plate-light), var(--bg-5));
 }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.card"]:not([data-role~="board.selected"]):not([data-role~="board.card-done"]) {
 	border-color: light-dark(var(--l1), var(--l2));
-	box-shadow: var(--tb-agent-inset, 0 0 rgba(0, 0, 0, 0)), 0 1px 2px light-dark(rgba(0, 0, 0, 0.045), rgba(0, 0, 0, 0.24));
+	box-shadow: var(--tb-agent-inset, 0 0 transparent), 0 1px 2px light-dark(color-mix(in srgb, var(--plate-dark) 5%, transparent), color-mix(in srgb, var(--plate-dark) 24%, transparent));
 }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.card"]:not([data-role~="board.selected"]):not([data-role~="board.card-done"]):hover {
 	border-color: var(--l2);
-	box-shadow: var(--tb-agent-inset, 0 0 rgba(0, 0, 0, 0)), 0 2px 6px light-dark(rgba(0, 0, 0, 0.07), rgba(0, 0, 0, 0.32));
+	box-shadow: var(--tb-agent-inset, 0 0 transparent), 0 2px 6px light-dark(color-mix(in srgb, var(--plate-dark) 7%, transparent), color-mix(in srgb, var(--plate-dark) 32%, transparent));
 }
 
 /* ============================================================================
@@ -878,7 +876,7 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 
 .sf-layer[data-surface="plugin.mdboard.main"] :is(.sf-input, .sf-editor):not(.focused) {
 	background-image: none;
-	background-color: light-dark(var(--plate-light, #ffffff), var(--bg-4));
+	background-color: light-dark(var(--plate-light), var(--bg-4));
 	box-shadow: inset 0 0 0 1px light-dark(var(--l2), var(--l1));
 }
 
@@ -915,7 +913,7 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 	padding: 0 11px;
 	border-radius: 7px;
 	font-size: 11.5px;
-	background-color: light-dark(var(--plate-light, #ffffff), var(--bg-5));
+	background-color: light-dark(var(--plate-light), var(--bg-5));
 	box-shadow: inset 0 0 0 1px var(--l2);
 	color: var(--t1);
 }

@@ -114,7 +114,7 @@ function commands.summarize_conflicts(
 		table.insert(parts, string.format("重分配 ID %d", stats.source_reassigned))
 	end
 	if stats.session_links_stripped > 0 then
-		table.insert(parts, string.format("移除重复 💬 %d", stats.session_links_stripped))
+		table.insert(parts, string.format("移除重复会话链接 %d", stats.session_links_stripped))
 	end
 	if skipped ~= nil and skipped > 0 then
 		table.insert(parts, string.format("跳过 %d", skipped))
@@ -154,7 +154,7 @@ local function build_conflict_pick_items(
 				end
 			elseif entry.action == "strip_session_link" then
 				stats.session_links_stripped += 1
-				op_label = string.format("移除重复 💬（留给 %s）", conflict.id)
+				op_label = string.format("移除重复会话链接（留给 %s）", conflict.id)
 			else
 				stats.source_reassigned += 1
 				op_label = "源文件重分配 ID"

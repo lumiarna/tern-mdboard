@@ -332,7 +332,7 @@ local function build_card_meta_items(
 			tone = tone,
 			label = auto_label,
 			span_style = tone,
-		}, "自动派发 ⚡" .. (if has_time then (" " .. auto_label) else ""))
+		}, "自动派发" .. (if has_time then (" " .. auto_label) else ""))
 	end
 
 	if task_properties.normalize_on_completion(card.on_completion) == "delete" then
@@ -342,8 +342,8 @@ local function build_card_meta_items(
 			tone = tone,
 			label = "完成后删除",
 			span_style = tone,
-			tooltip = "🏁 delete：完成收口后自动从 Markdown 源文档删除该任务",
-		}, "完成动作：🏁 delete（完成后删除源任务）")
+			tooltip = "完成后删除：完成收口后自动从 Markdown 源文档删除该任务",
+		}, "完成动作：delete（完成后删除源任务）")
 	end
 
 	if #card.tags > 0 then
@@ -524,7 +524,7 @@ local function build_card_lane_strip(ui: any, card: board_model.CardProjection):
 		on = card.is_done,
 		title = if card.is_done
 			then "当前已完成（点击左侧活跃泳道可重开）"
-			else "完成任务（自动合并 Worktree / 关窗格 / 执行 🔁 与 🏁）",
+			else "完成任务（自动合并 Worktree / 关窗格 / 执行循环与完成动作）",
 	}
 	if not card.is_done then
 		done_props.actions = { click = "complete-task=" .. card.id_key }

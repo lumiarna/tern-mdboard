@@ -136,7 +136,7 @@ local function build_scan_paths_field(ui: any, state: ConfigEditorUiState): any
 		if r_err ~= nil then
 			table.insert(row_nodes, ui.text({ ui.span(r_err, "error") }))
 		elseif r_warn ~= nil then
-			table.insert(row_nodes, ui.text({ ui.span("⚠ " .. r_warn, "warning") }))
+			table.insert(row_nodes, ui.text({ ui.span(r_warn, "warning") }))
 		end
 		table.insert(rows, ui.col(row_nodes))
 	end
@@ -211,7 +211,7 @@ local function build_exclude_tags_field(ui: any, state: ConfigEditorUiState): an
 	elseif state.validation.exclude_tags_error ~= nil then
 		table.insert(nodes, ui.text({ ui.span(state.validation.exclude_tags_error, "error") }))
 	elseif state.validation.exclude_tags_warning ~= nil then
-		table.insert(nodes, ui.text({ ui.span("⚠ " .. state.validation.exclude_tags_warning, "warning") }))
+		table.insert(nodes, ui.text({ ui.span(state.validation.exclude_tags_warning, "warning") }))
 	end
 	return field_group(ui, "cfg-field-exclude-tags", "排除标签", nodes, "sync.exclude_tags")
 end
@@ -278,7 +278,7 @@ local function build_tag_sessions_field(ui: any, state: ConfigEditorUiState): an
 		elseif state.validation.tag_session_warnings[row.id] ~= nil then
 			table.insert(
 				row_nodes,
-				ui.text({ ui.span("⚠ " .. state.validation.tag_session_warnings[row.id], "warning") })
+				ui.text({ ui.span(state.validation.tag_session_warnings[row.id], "warning") })
 			)
 		end
 		table.insert(rows, ui.col(row_nodes))
@@ -429,7 +429,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 
 	if state.status == "corrupt" then
 		local corrupt_nodes: { any } = {
-			ui.text({ ui.span("⚠ 现有 .tern/mdboard.json 存在 JSON 语法错误，已阻止自动覆盖", "error") }),
+			ui.text({ ui.span("现有 .tern/mdboard.json 存在 JSON 语法错误，已阻止自动覆盖", "error") }),
 		}
 		if state.parse_error ~= nil and state.parse_error ~= "" then
 			table.insert(corrupt_nodes, ui.text({ ui.span("解析错误：" .. state.parse_error, "muted") }))
@@ -457,7 +457,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 	if state.validation.inbox_path_error ~= nil then
 		table.insert(inbox_nodes, ui.text({ ui.span(state.validation.inbox_path_error, "error") }))
 	elseif state.validation.inbox_path_warning ~= nil then
-		table.insert(inbox_nodes, ui.text({ ui.span("⚠ " .. state.validation.inbox_path_warning, "warning") }))
+		table.insert(inbox_nodes, ui.text({ ui.span(state.validation.inbox_path_warning, "warning") }))
 	end
 
 	local interval_nodes: { any } = {
@@ -508,7 +508,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 		}),
 	}
 	if state.validation.agent_cwd_warning ~= nil then
-		table.insert(agent_cwd_nodes, ui.text({ ui.span("⚠ " .. state.validation.agent_cwd_warning, "warning") }))
+		table.insert(agent_cwd_nodes, ui.text({ ui.span(state.validation.agent_cwd_warning, "warning") }))
 	end
 
 	table.insert(

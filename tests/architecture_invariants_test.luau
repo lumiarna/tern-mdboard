@@ -1373,7 +1373,7 @@ test("omp.resolve_jsonl_path matches resolve_jsonl_paths_batch and commands.summ
 		source_reassigned = 3,
 		session_links_stripped = 2,
 	}, 1)
-	equal(summary, "合并删除 2 · 重分配 ID 3 · 移除重复 💬 2 · 跳过 1", "conflict stats summary")
+	equal(summary, "合并删除 2 · 重分配 ID 3 · 移除重复会话链接 2 · 跳过 1", "conflict stats summary")
 end)
 
 test("open-session switches Tern Session when focusing an already-open live pane", function()

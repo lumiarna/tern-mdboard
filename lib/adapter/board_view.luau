@@ -592,7 +592,7 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 		and type(ui_state.inbox_path_error) == "string"
 		and ui_state.inbox_path_error ~= ""
 	then
-		table.insert(sub_items, ui.badge("⚠ 缺少合法 sync.inbox_path（新建/定时任务已拦截）", "warning"))
+		table.insert(sub_items, ui.badge("缺少合法 sync.inbox_path（新建/定时任务已拦截）", "warning"))
 	end
 	if
 		not ui_state.missing_config
@@ -600,7 +600,7 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 		and type(ui_state.default_tag_conflict_warning) == "string"
 		and ui_state.default_tag_conflict_warning ~= ""
 	then
-		table.insert(sub_items, ui.badge("⚠ sync.default_tag 与 agent.tag_sessions 冲突，请打开配置调整", "warning"))
+		table.insert(sub_items, ui.badge("sync.default_tag 与 agent.tag_sessions 冲突，请打开配置调整", "warning"))
 	end
 	if ui_state.ai_undo_state ~= nil and ui_state.ai_undo_state.count > 0 then
 		local undo_st = ui_state.ai_undo_state
@@ -1645,7 +1645,7 @@ local function build_merge_confirm_modal(ui: any, mc: MergeConfirmUiState): any
 		table.insert(
 			body_nodes,
 			with_props(
-				ui.text({ ui.span("⚠ 引用/Callout 任务不支持缩进正文，无法作为合并目标。", "strong error") }),
+				ui.text({ ui.span("引用/Callout 任务不支持缩进正文，无法作为合并目标。", "strong error") }),
 				{ key = "merge-callout-error", tone = "error" }
 			)
 		)
@@ -1870,7 +1870,7 @@ local function build_task_editor_overlay(
 	if ed.save_status == "error" and type(ed.save_error) == "string" and text.trim(ed.save_error) ~= "" then
 		local err_row: { any } = {
 			with_props(
-				ui.text({ ui.span("⚠ " .. ed.save_error, "strong error") }),
+				ui.text({ ui.span(ed.save_error, "strong error") }),
 				{ key = "editor-save-error", role = "board.ed-save-error", tone = "error" }
 			),
 		}
@@ -1906,7 +1906,7 @@ local function build_task_editor_overlay(
 	if ed.title_error and ed.title_error ~= "" then
 		table.insert(
 			title_nodes,
-			with_props(ui.text({ ui.span("⚠ " .. ed.title_error, "strong error") }), { key = "editor-title-error", tone = "error" })
+			with_props(ui.text({ ui.span(ed.title_error, "strong error") }), { key = "editor-title-error", tone = "error" })
 		)
 	end
 
@@ -1932,7 +1932,7 @@ local function build_task_editor_overlay(
 		on = ed.is_done,
 		title = if ed.is_done
 			then "当前已完成（点击左侧活跃泳道可重开）"
-			else "完成任务（自动合并 Worktree / 关窗格 / 执行 🔁 与 🏁）",
+			else "完成任务（自动合并 Worktree / 关窗格 / 执行循环与完成动作）",
 	}
 	if not ed.is_done then
 		done_btn_props.actions = { click = "editor-complete-task" }
@@ -2017,7 +2017,7 @@ local function build_task_editor_overlay(
 	if ed.tag_error and ed.tag_error ~= "" then
 		table.insert(
 			tag_nodes,
-			with_props(ui.text({ ui.span("⚠ " .. ed.tag_error, "strong error") }), { key = "editor-tag-error", tone = "error" })
+			with_props(ui.text({ ui.span(ed.tag_error, "strong error") }), { key = "editor-tag-error", tone = "error" })
 		)
 	end
 
@@ -2069,7 +2069,7 @@ local function build_task_editor_overlay(
 				variant = "quiet",
 				size = "sm",
 				role = "board.ed-session-rm",
-				title = "解绑此会话链接（带分支时自动保留独立 🌿 行）",
+				title = "解绑此会话链接（带分支时自动保留独立分支行）",
 				actions = { click = "editor-remove-session=" .. link.session_id },
 			})
 			table.insert(
@@ -2240,7 +2240,7 @@ local function build_task_editor_overlay(
 		table.insert(
 			rec_stack_items,
 			with_props(
-				ui.text({ ui.span("⚠ 非受控规则（" .. rec_raw .. "），完成时将原样保留且不自动续建", "muted") }),
+				ui.text({ ui.span("非受控规则（" .. rec_raw .. "），完成时将原样保留且不自动续建", "muted") }),
 				{ key = "editor-recurrence-unsupported-hint" }
 			)
 		)
@@ -2331,7 +2331,7 @@ local function build_task_editor_overlay(
 		table.insert(
 			auto_start_nodes,
 			with_props(
-				ui.text({ ui.span("⚠ " .. ed.auto_start_time_error, "strong error") }),
+				ui.text({ ui.span(ed.auto_start_time_error, "strong error") }),
 				{ key = "editor-auto-start-time-error", tone = "error" }
 			)
 		)

@@ -729,7 +729,7 @@ test("title is unified to Board, 6 priority groups partition tasks, and hard dea
 	with_host_env("/tmp/tern-org-title", SAMPLE_NOTE, { 1 }, function(h)
 		local cx = h.make_cx(1)
 		local st = h.def.init(cx, { h.dir }, nil)
-		equal(h.def.title(st), "MDBoard", "block title is strictly MDBoard")
+		equal(h.def.title(st), "MDBoard · tern-org-title", "block title includes workspace name")
 		h.def.unmount(st, cx)
 	end)
 end)

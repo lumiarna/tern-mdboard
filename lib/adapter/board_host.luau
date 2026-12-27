@@ -818,7 +818,10 @@ function M.create_block(): BlockDef<BlockState>
 			end
 		end,
 
-		title = function(_st: BlockState): string?
+		title = function(st: BlockState): string?
+			if type(st.project_name) == "string" and st.project_name ~= "" then
+				return "MDBoard · " .. st.project_name
+			end
 			return "MDBoard"
 		end,
 
