@@ -45,7 +45,7 @@ tern plugin install ./tern-mdboard
 tern plugin link ./tern-mdboard
 ```
 
-安装完成后，可在 Tern 中执行 `tern plugin list` 确认 `board` 插件已加载。
+安装完成后，可在 Tern 中执行 `tern plugin list` 确认 `mdboard` 插件已加载。
 
 ---
 
