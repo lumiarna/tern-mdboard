@@ -494,6 +494,31 @@ test("source_sync.complete_card executes all 4 atomic combinations (keep/delete 
 	equal(env.get_next_id(), id_before_noop, "no ID wasted on already-Done no-op")
 end)
 
+test("source_sync.complete_card refreshes stale in-memory lane and notifies listeners when disk is already Done", function()
+	local note = "/mock/proj/notes/Mobile.md"
+	local env = make_mem_proj(note, "- [ ] 外部已完成任务 ➕ 2026-12-25 🔺 🆔 514\n", "2026-12-28")
+	equal(env.proj.src_map["514"].lane, "Backlog", "initial in-memory lane is Backlog")
+
+	-- 模拟外部同步（如移动端）在周期扫描前已将磁盘任务勾选完成
+	env.files[note] = "- [x] 外部已完成任务 ➕ 2026-12-25 🔺 ✅ 2026-12-28 🆔 514\n"
+	env.reset_write_count()
+
+	local notified = 0
+	source_sync.set_on_tasks_changed(function(_proj, _cx)
+		notified += 1
+	end)
+	local ok_run, res = pcall(source_sync.complete_card, env.proj, "514", nil, nil, env.cb)
+	source_sync.set_on_tasks_changed(nil)
+	assert_true(ok_run, "complete_card should not throw: " .. tostring(res))
+
+	local comp_res = res :: source_sync.CompleteCardResult
+	assert_true(comp_res.ok and comp_res.deleted == false and comp_res.next_card == nil, "idempotent Done succeeds")
+	equal(env.get_write_count(), 0, "already-Done disk file is not rewritten")
+	equal(env.proj.src_map["514"].lane, "Done", "in-memory src_map synced to Done")
+	equal(env.proj.src_map["514"].completed, "2026-12-28", "in-memory completed date synced")
+	equal(notified, 1, "on_tasks_changed fired so board UI refreshes immediately")
+end)
+
 test("source_sync.complete_card warns and skips recurrence on unsupported rule / missing anchor, blocks duplicate IDs", function()
 	local note = "/mock/proj/notes/Edge.md"
 	local initial = table.concat({

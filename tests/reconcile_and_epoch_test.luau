@@ -663,6 +663,141 @@ test("scanner.run SM04 纪元栅栏在 Walking 中途收到直写时作废旧轮
 	end
 end)
 
+test("R-15 幂等完成在分片扫描已采集旧 Backlog 后推进 epoch，阻止旧扫描把卡片刷回 Backlog", function()
+	local f1 = "/vault/Tasks/Mobile.md"
+	local f2 = "/vault/Tasks/Other.md"
+	local files: { [string]: string } = {
+		[f1] = "- [ ] 移动端任务 ➕ 2026-12-25 #tern-board 🆔 514\n",
+		[f2] = "- [ ] 另一个任务 ➕ 2026-12-25 #tern-board 🆔 515\n",
+	}
+	local dirs: { [string]: boolean } = {
+		["/vault"] = true,
+		["/vault/Tasks"] = true,
+	}
+	local next_id_box = { n = 600 }
+	local proj, cb = make_test_project(files, dirs, next_id_box)
+
+	source_sync.commit_full_scan(
+		proj,
+		task_writeback.parse_source_tasks(files[f1], f1, "tern-board"),
+		proj.epoch,
+		nil,
+		cb
+	)
+	equal(proj.src_map["514"].lane, "Backlog", "initial lane is Backlog")
+
+	local prev_sync_rt = source_sync.get_runtime()
+	local prev_alloc_storage = id_allocator.get_storage()
+
+	local now_clock = 0
+	local pending_timers: { (WindowCx?) -> () } = {}
+	local function schedule_timer(_ms: number, fn: (WindowCx?) -> ())
+		table.insert(pending_timers, fn)
+	end
+
+	id_allocator.set_storage({
+		read_global_next_id = function(): number
+			return next_id_box.n
+		end,
+		write_global_next_id = function(n: number): (boolean, string?)
+			next_id_box.n = n
+			return true, nil
+		end,
+	})
+	source_sync.set_runtime({
+		now_ms = function(): number
+			return now_clock
+		end,
+		timer = schedule_timer,
+		warn = function(_msg: string) end,
+		file_exists = function(p: string): boolean
+			return files[p] ~= nil or dirs[p] == true
+		end,
+		is_existing_dir = function(p: string): boolean
+			return dirs[p] == true
+		end,
+		read_file = function(p: string): (string?, string?)
+			if files[p] == nil then
+				return nil, "not found"
+			end
+			return files[p], nil
+		end,
+		write_markdown = function(p: string, c: string): (boolean, string?)
+			files[p] = c
+			return true, nil
+		end,
+	})
+
+	local ok_run, run_err = pcall(function()
+		local final_res: source_sync.ScanCommitResult? = nil
+		local read_mobile_count = 0
+
+		scanner.run(proj, nil, function(res)
+			final_res = res
+		end, nil, {
+			now_ms = function(): number
+				return now_clock
+			end,
+			timer = schedule_timer,
+			fs_exists = function(p: string): boolean
+				return files[p] ~= nil or dirs[p] == true
+			end,
+			fs_list = function(p: string): { string }
+				if p == "/vault/Tasks" then
+					now_clock += 150
+					return { "Mobile.md", "Other.md" }
+				end
+				error("not a directory")
+			end,
+			read_file = function(p: string): (string?, string?)
+				now_clock += 150
+				if p == f1 then
+					read_mobile_count += 1
+				end
+				return files[p], if files[p] then nil else "not found"
+			end,
+		})
+
+		-- 第 1 个时间片列出目录；推进第 2 个时间片读完 Mobile.md（采集到旧 Backlog）后再次让出
+		local idx = 1
+		assert(pending_timers[idx] ~= nil, "slice 2 scheduled")
+		pending_timers[idx](nil)
+		idx += 1
+		equal(read_mobile_count, 1, "scanner already collected stale Backlog from Mobile.md")
+		equal(proj.scanner_state, "Walking", "scanner still Walking before Other.md and commit")
+
+		-- 外部将 Mobile.md 写成 Done，随后用户点击卡片 Done 命中 R-15
+		files[f1] = "- [x] 移动端任务 ➕ 2026-12-25 ✅ 2026-12-28 #tern-board 🆔 514\n"
+		local epoch_before = proj.epoch
+		local comp_res = source_sync.complete_card(proj, "514", nil, nil, cb)
+		equal(comp_res.ok, true, "R-15 complete_card succeeded")
+		equal(proj.src_map["514"].lane, "Done", "R-15 refreshed src_map to Done")
+		assert(proj.epoch > epoch_before, "R-15 bumped epoch when disk diverged from cache")
+		equal(proj.scanner_state, "Invalidated", "in-flight scan invalidated by epoch bump")
+
+		-- 跑完剩余分片定时器，旧扫描不得将 514 刷回 Backlog
+		while idx <= #pending_timers do
+			pending_timers[idx](nil)
+			idx += 1
+		end
+
+		assert(final_res ~= nil, "restarted scan finished")
+		if final_res then
+			equal(final_res.invalidated, false, "restarted scan committed cleanly")
+		end
+		equal(proj.scanner_state, "Idle", "scanner returned to Idle")
+		assert(read_mobile_count >= 2, "restarted scan re-read Mobile.md")
+		equal(proj.src_map["514"].lane, "Done", "514 remains Done and was not rolled back to Backlog")
+		assert(proj.src_map["515"] ~= nil, "515 also picked up by restarted scan")
+	end)
+
+	source_sync.set_runtime(prev_sync_rt)
+	id_allocator.set_storage(prev_alloc_storage)
+	if not ok_run then
+		error(run_err)
+	end
+end)
+
 test("R-02: scanner 按 realpath/大小写去重且 on_state_changed 传 proj；source_conflicts 别名删后自动恢复唯一副本", function()
 	-- 1) scanner 去重软链与大小写别名
 	local real_file = "/vault/Tasks/Note.md"

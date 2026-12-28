@@ -1930,26 +1930,32 @@ function source_sync.complete_card(
 		else nil
 
 	-- R-15: 已处于 Done 时幂等收口，跳过 `🔁` 续建与 `🏁 delete`；若仍含待剥离 `🌿` 分支则仅剥离该分支。
+	-- 即使磁盘已提前变为 Done（如外部同步早于周期扫描），仍须刷新 `src_map` 并通知看板重绘，避免泳道滞留旧态。
 	if disk_task.lane == "Done" then
-		if remove_branch == nil then
-			return {
-				ok = true,
-				deleted = false,
-				not_found = false,
-				task_label = resolved_label,
-				card_title = resolved_title,
-				completed_card = disk_task,
-			}
+		local stripped_body = disk_task.body
+		local branch_changed = false
+		if remove_branch ~= nil then
+			stripped_body, branch_changed = task_body.remove_worktree_branch_from_body(disk_task.body, remove_branch)
 		end
-		local stripped_body, branch_changed = task_body.remove_worktree_branch_from_body(disk_task.body, remove_branch)
 		if not branch_changed then
+			if cur.lane ~= "Done" or cur.raw_text ~= disk_task.raw_text or cur.body ~= disk_task.body then
+				state.bump_epoch(proj)
+			end
+			refresh_file_in_src_map(
+				proj,
+				cur.path,
+				content,
+				cx,
+				cb.default_tag_key or cb.default_tag,
+				cb.exclude_tag_keys
+			)
 			return {
 				ok = true,
 				deleted = false,
 				not_found = false,
 				task_label = resolved_label,
 				card_title = resolved_title,
-				completed_card = disk_task,
+				completed_card = proj.src_map[nk] or disk_task,
 			}
 		end
 		local updated_done, rep_done_err =
