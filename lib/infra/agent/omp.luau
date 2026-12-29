@@ -66,6 +66,7 @@ local default_temp = ""
 local default_case_insensitive = false
 
 local BATCH_FS_SLICE_SIZE = 8
+local RESOLVE_DIRS_PER_SLICE = 12
 
 function omp.set_platform_gateway(gw: system_gateway.SystemGateway?)
 	platform_gateway = gw
@@ -745,7 +746,10 @@ function omp.read_first_line_titles_batch(
 	json_decode: (string) -> any,
 	initial_cx: any,
 	on_done: (titles_by_path: { [string]: string }, cx: any) -> (),
-	yield_timer: ((ms: number, fn: (cx: any?) -> ()) -> ())?
+	yield_timer: ((ms: number, fn: (cx: any?) -> ()) -> ())?,
+	now_ms: (() -> number)?,
+	slice_budget_ms: number?,
+	yield_ms: number?
 )
 	local unique_paths: { string } = {}
 	local seen: { [string]: boolean } = {}
@@ -774,19 +778,26 @@ function omp.read_first_line_titles_batch(
 		end
 	end
 
-	if fs_read ~= nil and yield_timer ~= nil and #unique_paths > BATCH_FS_SLICE_SIZE then
+	if fs_read ~= nil and yield_timer ~= nil and (#unique_paths > BATCH_FS_SLICE_SIZE or now_ms ~= nil) then
 		local idx = 1
+		local budget_ms = slice_budget_ms or const.SLICE_MS
+		local step_yield_ms = yield_ms or 1
 		local function step(cur_cx: any?)
-			local last = math.min(#unique_paths, idx + BATCH_FS_SLICE_SIZE - 1)
-			for i = idx, last do
-				probe_one(unique_paths[i])
+			local slice_start = if now_ms ~= nil then now_ms() else 0
+			local processed = 0
+			while idx <= #unique_paths do
+				probe_one(unique_paths[idx])
+				idx += 1
+				processed += 1
+				if
+					idx <= #unique_paths
+					and (processed >= BATCH_FS_SLICE_SIZE or (now_ms ~= nil and (now_ms() - slice_start) >= budget_ms))
+				then
+					yield_timer(step_yield_ms, step)
+					return
+				end
 			end
-			idx = last + 1
-			if idx > #unique_paths then
-				finish_batch_with_overflow(titles_by_path, overflow_paths, process_run, json_decode, cur_cx or initial_cx, on_done)
-			else
-				yield_timer(1, step)
-			end
+			finish_batch_with_overflow(titles_by_path, overflow_paths, process_run, json_decode, cur_cx or initial_cx, on_done)
 		end
 		step(initial_cx)
 		return
@@ -980,9 +991,17 @@ function omp.resolve_jsonl_paths_batch(
 		return matches[target_key]
 	end
 
+	local function list_cached_throwing(dir_path: string): { string }
+		local entries = list_cached(dir_path)
+		if entries == nil then
+			error("directory not listable: " .. dir_path)
+		end
+		return entries
+	end
+
 	local function get_discovered_dirs(): { DiscoveredSessionDir }
 		if discovered_dirs == nil then
-			discovered_dirs = omp.discover_session_dirs_for_cwd(norm_cwd, norm_home, fs_list, known_worktrees)
+			discovered_dirs = omp.discover_session_dirs_for_cwd(norm_cwd, norm_home, list_cached_throwing, known_worktrees)
 		end
 		return discovered_dirs :: { DiscoveredSessionDir }
 	end
@@ -1059,6 +1078,300 @@ function omp.resolve_jsonl_paths_batch(
 		out[idx] = resolve_one(req)
 	end
 	return out
+end
+
+-- 异步分片版批量 `.jsonl` 路径解析：
+-- Phase 1 仅查活跃 Worktree 与主仓会话目录；
+-- Phase 2 仅对未命中项懒加载并按 `RESOLVE_DIRS_PER_SLICE` + `slice_budget_ms` 跨时间片扫描全局会话目录，
+-- 避免在数百个历史会话目录场景下单次同步 `fs_list` 击穿 50ms UI 定时器预算。
+function omp.resolve_jsonl_paths_batch_async(
+	cwd: string,
+	home: string,
+	requests: { ResolveJsonlRequest },
+	fs_list: (string) -> { string },
+	known_worktrees: { KnownWorktree }?,
+	initial_cx: any,
+	on_done: (results: { ResolvedJsonlResult }, cx: any) -> (),
+	yield_timer: ((ms: number, fn: (cx: any?) -> ()) -> ())?,
+	now_ms: (() -> number)?,
+	slice_budget_ms: number?,
+	yield_ms: number?,
+	should_abort: (() -> boolean)?
+)
+	if #requests == 0 then
+		on_done({}, initial_cx)
+		return
+	end
+	if yield_timer == nil then
+		on_done(omp.resolve_jsonl_paths_batch(cwd, home, requests, fs_list, known_worktrees), initial_cx)
+		return
+	end
+
+	local out: { ResolvedJsonlResult } = {}
+	local target_keys: { [string]: boolean } = {}
+	local req_keys: { string } = {}
+	local req_branches: { string } = {}
+	for idx, req in ipairs(requests) do
+		local k = text.normalize_session_id(req.session_id) or ""
+		req_keys[idx] = k
+		req_branches[idx] = if req.worktree_branch then text.trim(req.worktree_branch) else ""
+		if k ~= "" then
+			target_keys[k] = true
+		end
+	end
+
+	local norm_cwd = path_util.normalize(cwd)
+	local norm_home = effective_home(home)
+	local root_dir = omp.sessions_root_dir(norm_home)
+	local ci = default_case_insensitive or path_util.is_windows_path(norm_cwd) or path_util.is_windows_path(norm_home)
+	local budget_ms = slice_budget_ms or const.SLICE_MS
+	local step_yield_ms = yield_ms or const.YIELD_MS
+
+	local dir_entries_cache: { [string]: { string } | false } = {}
+	local dir_matches_cache: { [string]: { [string]: string } } = {}
+	local scanned_dir_keys: { [string]: boolean } = {}
+
+	local function dir_key(sdir: string): string
+		return if ci then sdir:lower() else sdir
+	end
+
+	local function list_cached(dir_path: string): ({ string }?, boolean)
+		local cached = dir_entries_cache[dir_path]
+		if cached ~= nil then
+			return (if cached == false then nil else cached), false
+		end
+		local ok_l, entries = pcall(fs_list, dir_path)
+		if ok_l and type(entries) == "table" then
+			dir_entries_cache[dir_path] = entries
+			return entries, true
+		end
+		dir_entries_cache[dir_path] = false
+		return nil, true
+	end
+
+	local function list_cached_throwing(dir_path: string): { string }
+		local entries = list_cached(dir_path)
+		if entries == nil then
+			error("directory not listable: " .. dir_path)
+		end
+		return entries
+	end
+
+	local function ensure_dir_matches(dir_path: string): ({ [string]: string }, boolean)
+		local matches = dir_matches_cache[dir_path]
+		if matches ~= nil then
+			return matches, false
+		end
+		matches = {}
+		local entries, did_io = list_cached(dir_path)
+		if entries ~= nil then
+			for i = #entries, 1, -1 do
+				local name = entries[i]
+				local sid_l = fast_extract_session_id_lower(name)
+				if sid_l ~= nil and target_keys[sid_l] and matches[sid_l] == nil then
+					matches[sid_l] = dir_path .. "/" .. name
+				end
+			end
+		end
+		dir_matches_cache[dir_path] = matches
+		scanned_dir_keys[dir_key(dir_path)] = true
+		return matches, did_io
+	end
+
+	local function finalize_results(cur_cx: any?)
+		for idx, req in ipairs(requests) do
+			if out[idx] == nil then
+				out[idx] = { path = nil, cwd = norm_cwd, worktree_branch = req.worktree_branch }
+			end
+		end
+		on_done(out, cur_cx or initial_cx)
+	end
+
+	-- 预收集 Phase 1（活跃 Worktree 分支优先目录 + 主仓/活跃 Worktree 发现目录）待列举清单
+	local fast_dirs_to_scan: { string } = {}
+	local fast_dir_seen: { [string]: boolean } = {}
+	local function add_fast_dir(sdir: string)
+		local k = dir_key(sdir)
+		if not fast_dir_seen[k] then
+			fast_dir_seen[k] = true
+			table.insert(fast_dirs_to_scan, sdir)
+		end
+	end
+
+	local branch_dirs_by_idx: { [number]: { { sdir: string, cwd: string, branch: string } } } = {}
+	for idx = 1, #requests do
+		local br = req_branches[idx]
+		if br ~= "" then
+			local list: { { sdir: string, cwd: string, branch: string } } = {}
+			for _, wt in ipairs(find_matching_known_worktrees(known_worktrees, br)) do
+				local wt_cwd = path_util.normalize(wt.path)
+				for _, sdir in ipairs(omp.candidate_session_dirs_for_cwd(wt_cwd, norm_home)) do
+					table.insert(list, { sdir = sdir, cwd = wt_cwd, branch = wt.branch or br })
+					add_fast_dir(sdir)
+				end
+			end
+			branch_dirs_by_idx[idx] = list
+		end
+	end
+
+	local discovered_dirs = omp.discover_session_dirs_for_cwd(norm_cwd, norm_home, list_cached_throwing, known_worktrees)
+	for _, d in ipairs(discovered_dirs) do
+		add_fast_dir(d.dir_path)
+	end
+
+	local phase = 1
+	local fast_dir_idx = 1
+	local global_dirs: { string } = {}
+	local global_dir_idx = 1
+	local remaining_by_key: { [string]: { number } } = {}
+	local remaining_count = 0
+
+	local function resolve_phase1_from_cache()
+		for idx, req in ipairs(requests) do
+			local target_key = req_keys[idx]
+			local hit_result: ResolvedJsonlResult? = nil
+			if target_key ~= "" then
+				local bdirs = branch_dirs_by_idx[idx]
+				if bdirs ~= nil then
+					for _, bd in ipairs(bdirs) do
+						local matches = dir_matches_cache[bd.sdir]
+						local hit = if matches ~= nil then matches[target_key] else nil
+						if hit ~= nil then
+							hit_result = { path = hit, cwd = bd.cwd, worktree_branch = bd.branch }
+							break
+						end
+					end
+				end
+				if hit_result == nil then
+					for _, d in ipairs(discovered_dirs) do
+						local matches = dir_matches_cache[d.dir_path]
+						local hit = if matches ~= nil then matches[target_key] else nil
+						if hit ~= nil then
+							local effective_cwd = if type(d.worktree_path) == "string" and d.worktree_path ~= ""
+								then d.worktree_path
+								else norm_cwd
+							hit_result = { path = hit, cwd = effective_cwd, worktree_branch = d.worktree_branch }
+							break
+						end
+					end
+				end
+			end
+
+			if hit_result ~= nil then
+				out[idx] = hit_result
+			elseif target_key == "" then
+				out[idx] = { path = nil, cwd = norm_cwd, worktree_branch = req.worktree_branch }
+			else
+				local bucket = remaining_by_key[target_key]
+				if bucket == nil then
+					bucket = {}
+					remaining_by_key[target_key] = bucket
+				end
+				table.insert(bucket, idx)
+				remaining_count += 1
+			end
+		end
+	end
+
+	local function prepare_phase2()
+		local root_entries = list_cached(root_dir)
+		if root_entries ~= nil then
+			for _, entry in ipairs(root_entries) do
+				if type(entry) == "string" and entry ~= "" and entry:sub(1, 1) ~= "." then
+					local full = path_util.join(root_dir, entry)
+					if not scanned_dir_keys[dir_key(full)] then
+						table.insert(global_dirs, full)
+					end
+				end
+			end
+		end
+		phase = 2
+	end
+
+	local function step(cur_cx: any?)
+		if should_abort ~= nil and should_abort() then
+			finalize_results(cur_cx)
+			return
+		end
+		local slice_start = if now_ms ~= nil then now_ms() else 0
+		local dirs_this_slice = 0
+
+		if phase == 1 then
+			while fast_dir_idx <= #fast_dirs_to_scan do
+				local sdir = fast_dirs_to_scan[fast_dir_idx]
+				fast_dir_idx += 1
+				local _, did_io = ensure_dir_matches(sdir)
+				if did_io then
+					dirs_this_slice += 1
+				end
+				if
+					fast_dir_idx <= #fast_dirs_to_scan
+					and (
+						dirs_this_slice >= RESOLVE_DIRS_PER_SLICE
+						or (now_ms ~= nil and (now_ms() - slice_start) >= budget_ms)
+					)
+				then
+					yield_timer(step_yield_ms, step)
+					return
+				end
+			end
+
+			resolve_phase1_from_cache()
+			if remaining_count == 0 then
+				finalize_results(cur_cx)
+				return
+			end
+
+			prepare_phase2()
+			if #global_dirs == 0 then
+				finalize_results(cur_cx)
+				return
+			end
+			if
+				dirs_this_slice >= RESOLVE_DIRS_PER_SLICE
+				or (now_ms ~= nil and (now_ms() - slice_start) >= budget_ms)
+			then
+				yield_timer(step_yield_ms, step)
+				return
+			end
+		end
+
+		while global_dir_idx <= #global_dirs and remaining_count > 0 do
+			local sdir = global_dirs[global_dir_idx]
+			global_dir_idx += 1
+			local matches, did_io = ensure_dir_matches(sdir)
+			if did_io then
+				dirs_this_slice += 1
+			end
+			for key, indices in pairs(remaining_by_key) do
+				local hit = matches[key]
+				if hit ~= nil then
+					for _, idx in ipairs(indices) do
+						out[idx] = { path = hit, cwd = norm_cwd, worktree_branch = requests[idx].worktree_branch }
+					end
+					remaining_count -= #indices
+					remaining_by_key[key] = nil
+				end
+			end
+			if remaining_count <= 0 then
+				break
+			end
+			if
+				global_dir_idx <= #global_dirs
+				and (
+					dirs_this_slice >= RESOLVE_DIRS_PER_SLICE
+					or (now_ms ~= nil and (now_ms() - slice_start) >= budget_ms)
+				)
+			then
+				yield_timer(step_yield_ms, step)
+				return
+			end
+		end
+
+		finalize_results(cur_cx)
+	end
+
+	step(initial_cx)
 end
 
 -- 单会话 `.jsonl` 路径解析直接复用批量实现，保证语义与目录缓存行为一致。

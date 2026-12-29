@@ -312,6 +312,20 @@ export type AgentPort = {
 		fs_list: (string) -> { string },
 		known_worktrees: { worktree_index.WorktreeEntry }?
 	) -> { ResolvedJsonlResult },
+	resolve_jsonl_paths_batch_async: (
+		cwd: string,
+		home: string,
+		requests: { ResolveJsonlRequest },
+		fs_list: (string) -> { string },
+		known_worktrees: { worktree_index.WorktreeEntry }?,
+		initial_cx: any,
+		on_done: (results: { ResolvedJsonlResult }, cx: any) -> (),
+		yield_timer: ((ms: number, fn: (cx: any?) -> ()) -> ())?,
+		now_ms: (() -> number)?,
+		slice_budget_ms: number?,
+		yield_ms: number?,
+		should_abort: (() -> boolean)?
+	) -> (),
 	read_first_line_titles_batch: (
 		paths_list: { string },
 		process_run: ProcessRunFn?,
@@ -319,7 +333,10 @@ export type AgentPort = {
 		json_decode: (string) -> any,
 		initial_cx: any,
 		on_done: (titles_by_path: { [string]: string }, cx: any) -> (),
-		yield_timer: ((ms: number, fn: (cx: any?) -> ()) -> ())?
+		yield_timer: ((ms: number, fn: (cx: any?) -> ()) -> ())?,
+		now_ms: (() -> number)?,
+		slice_budget_ms: number?,
+		yield_ms: number?
 	) -> (),
 	candidate_session_dirs_for_cwd: (cwd: string, home: string?) -> { string },
 	parse_unpacked_session_path: (stdout: string) -> string?,

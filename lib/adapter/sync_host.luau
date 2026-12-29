@@ -113,6 +113,20 @@ export type SyncHostPorts = {
 		fs_list: (string) -> { string },
 		known_worktrees: { any }?
 	) -> { cmd_ports.ResolvedJsonlResult },
+	resolve_jsonl_paths_batch_async: ((
+		cwd: string,
+		home: string,
+		requests: { cmd_ports.ResolveJsonlRequest },
+		fs_list: (string) -> { string },
+		known_worktrees: { any }?,
+		initial_cx: any?,
+		on_done: (results: { cmd_ports.ResolvedJsonlResult }, cx: any?) -> (),
+		yield_timer: ((ms: number, fn: (cx: any?) -> ()) -> ())?,
+		now_ms: (() -> number)?,
+		slice_budget_ms: number?,
+		yield_ms: number?,
+		should_abort: (() -> boolean)?
+	) -> ())?,
 	list_repo_worktrees: ((
 		repo_root: string?,
 		fs_list: (string) -> { string },
@@ -525,12 +539,20 @@ function sync_host.heal_untitled_links_for_project(proj: state.ProjectState)
 		return
 	end
 	local p = get_ports()
+	if not source_sync.has_pending_untitled_links(proj, p.now_ms(), true) then
+		return
+	end
 	local known_wts: { any }? = nil
 	if p.list_repo_worktrees ~= nil then
 		local ok_w, list = pcall(p.list_repo_worktrees, proj.cfg.agent_cwd, p.fs_list, p.fs_read, p.file_exists)
 		if ok_w and type(list) == "table" then
 			known_wts = list
 		end
+	end
+	local host_timer = function(ms: number, fn: (cx: any?) -> ())
+		p.timer(ms, function()
+			fn(nil)
+		end)
 	end
 	source_sync.heal_untitled_links_for_project(proj, {
 		home = p.home(),
@@ -540,6 +562,7 @@ function sync_host.heal_untitled_links_for_project(proj: state.ProjectState)
 		json_decode = p.json_decode,
 		now_ms = p.now_ms,
 		resolve_jsonl_paths_batch = p.resolve_jsonl_paths_batch :: any,
+		resolve_jsonl_paths_batch_async = p.resolve_jsonl_paths_batch_async :: any,
 		known_worktrees = known_wts,
 		read_first_line_titles_batch = p.read_first_line_titles_batch :: any,
 		apply_updates = function(updates)
@@ -566,6 +589,9 @@ function sync_host.heal_untitled_links_for_project(proj: state.ProjectState)
 		end,
 		cx = nil,
 		use_miss_cooldown = true,
+		timer = if p.resolve_jsonl_paths_batch_async ~= nil then host_timer else nil,
+		slice_budget_ms = const.SCAN_SLICE_MS,
+		yield_ms = const.SCAN_YIELD_MS,
 	})
 end
 

@@ -111,6 +111,7 @@ local function make_cmd_ports(sys: system.SystemGateway): cmd_ports.CmdPorts
 			find_jsonl_in_cwd = omp.find_jsonl_in_cwd,
 			read_first_line_title = omp.read_first_line_title,
 			resolve_jsonl_paths_batch = omp.resolve_jsonl_paths_batch,
+			resolve_jsonl_paths_batch_async = omp.resolve_jsonl_paths_batch_async,
 			read_first_line_titles_batch = omp.read_first_line_titles_batch,
 			candidate_session_dirs_for_cwd = omp.candidate_session_dirs_for_cwd,
 			parse_unpacked_session_path = omp.parse_unpacked_session_path,

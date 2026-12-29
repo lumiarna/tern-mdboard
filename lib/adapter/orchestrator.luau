@@ -28,6 +28,7 @@ export type HealUntitledLinksDeps = {
 	json_decode: ((string) -> any)?,
 	now_ms: (() -> number)?,
 	timer: ((ms: number, fn: (cx: WindowCx?) -> ()) -> ())?,
+	slice_io: boolean?,
 	mutate_card: ((
 		proj: state.ProjectState,
 		id_key: string,
@@ -567,6 +568,10 @@ function orchestrator.heal_untitled_links_for_project(
 	cx: WindowCx?,
 	custom_deps: HealUntitledLinksDeps?
 )
+	local is_prod = (custom_deps == nil)
+	if is_prod and is_timer_hook_paused() then
+		return
+	end
 	local fs_list_fn = if custom_deps and custom_deps.fs_list then custom_deps.fs_list else tern.fs.list
 	local fs_read_fn = if custom_deps and custom_deps.fs_read then custom_deps.fs_read else tern.fs.read
 	local proc_run: cmd_ports.ProcessRunFn? = if custom_deps and custom_deps.process_run ~= nil
@@ -574,11 +579,29 @@ function orchestrator.heal_untitled_links_for_project(
 		else (tern.process.run :: any)
 	local json_decode_fn = if custom_deps and custom_deps.json_decode then custom_deps.json_decode else tern.json.decode
 	local now_fn = if custom_deps and custom_deps.now_ms then custom_deps.now_ms else tern.now
-	local timer_fn = if custom_deps and custom_deps.timer then custom_deps.timer else heal_default_timer
+	local base_timer_fn = if custom_deps and custom_deps.timer then custom_deps.timer else heal_default_timer
 	local mutate_fn = if custom_deps and custom_deps.mutate_card then custom_deps.mutate_card else source_sync.mutate_card
+	local slice_io = is_prod or (custom_deps ~= nil and custom_deps.slice_io == true)
+
+	-- 纯内存预检：无待自愈链接时零磁盘 I/O 直接返回，避免每次扫描无条件读取 `.git/worktrees`。
+	if not source_sync.has_pending_untitled_links(proj, if is_prod then now_fn() else 0, is_prod) then
+		return
+	end
+
+	local timer_fn = if is_prod
+		then function(ms: number, fn: (slice_cx: WindowCx?) -> ())
+			base_timer_fn(ms, function(slice_cx: WindowCx?)
+				run_timed_op("heal_untitled_links", proj.cfg.name, proj.cfg.pid, "source_notes", function()
+					fn(slice_cx)
+				end)
+			end)
+		end
+		else base_timer_fn
+
+	local entry_start_ms = if slice_io then now_fn() else 0
 	local agent_port = cmd_ports.agent()
 	local known_wts: { worktree_index.WorktreeEntry } = worktree_index.list_for_base(state.worktree_index, proj.cfg.agent_cwd)
-	if custom_deps == nil then
+	if is_prod then
 		local ok_w, wt_port = pcall(cmd_ports.worktree)
 		if ok_w and wt_port ~= nil and wt_port.list_repo_worktrees ~= nil then
 			local fs_exists_fn = if tern and tern.fs then tern.fs.exists else nil
@@ -591,32 +614,48 @@ function orchestrator.heal_untitled_links_for_project(
 		end
 	end
 
-	source_sync.heal_untitled_links_for_project(proj, {
-		home = cmd_ports.host().cached_home(),
-		fs_list = fs_list_fn,
-		fs_read = fs_read_fn,
-		process_run = proc_run,
-		json_decode = json_decode_fn,
-		now_ms = now_fn,
-		resolve_jsonl_paths_batch = agent_port.resolve_jsonl_paths_batch :: any,
-		known_worktrees = known_wts,
-		read_first_line_titles_batch = function(paths_list: { string }, pr: any, fr: any, jd: any, init_cx: any, on_done: any)
-			agent_port.read_first_line_titles_batch(
-				paths_list,
-				pr,
-				fr,
-				jd,
-				init_cx,
-				on_done,
-				if custom_deps == nil then timer_fn else nil
-			)
-		end,
-		apply_updates = function(updates, heal_cx)
-			apply_title_heal_updates_sliced(proj, updates, heal_cx :: WindowCx?, mutate_fn, now_fn, timer_fn)
-		end,
-		cx = cx,
-		use_miss_cooldown = (custom_deps == nil),
-	})
+	local function start_source_heal(start_cx: WindowCx?)
+		source_sync.heal_untitled_links_for_project(proj, {
+			home = cmd_ports.host().cached_home(),
+			fs_list = fs_list_fn,
+			fs_read = fs_read_fn,
+			process_run = proc_run,
+			json_decode = json_decode_fn,
+			now_ms = now_fn,
+			resolve_jsonl_paths_batch = agent_port.resolve_jsonl_paths_batch :: any,
+			resolve_jsonl_paths_batch_async = if slice_io then (agent_port.resolve_jsonl_paths_batch_async :: any) else nil,
+			known_worktrees = known_wts,
+			read_first_line_titles_batch = function(paths_list: { string }, pr: any, fr: any, jd: any, init_cx: any, on_done: any)
+				agent_port.read_first_line_titles_batch(
+					paths_list,
+					pr,
+					fr,
+					jd,
+					init_cx,
+					on_done,
+					if slice_io then timer_fn else nil,
+					if slice_io then now_fn else nil,
+					const.SLICE_MS,
+					const.YIELD_MS
+				)
+			end,
+			apply_updates = function(updates, heal_cx)
+				apply_title_heal_updates_sliced(proj, updates, heal_cx :: WindowCx?, mutate_fn, now_fn, timer_fn)
+			end,
+			cx = start_cx,
+			use_miss_cooldown = is_prod,
+			timer = if slice_io then timer_fn else nil,
+			slice_budget_ms = const.SLICE_MS,
+			yield_ms = const.YIELD_MS,
+			should_abort = if is_prod then is_timer_hook_paused else nil,
+		})
+	end
+
+	if is_prod and (now_fn() - entry_start_ms) >= math.floor(const.SLICE_MS / 2) then
+		timer_fn(const.YIELD_MS, start_source_heal)
+		return
+	end
+	start_source_heal(cx)
 end
 
 -- ============================================================================
@@ -1482,6 +1521,7 @@ function orchestrator.on_budget(
 		timer_hook_paused = true
 		timer_paused_until_ms = now_ms + (if paused_ms > 0 then paused_ms else 5000)
 		cancel_inflight_revalidate_timer()
+		source_sync.cancel_active_heal()
 		if blame ~= nil and blame.op == "revalidate_panes" then
 			revalidate_pending = true
 			if cx ~= nil and revalidate_pending_cx == nil then

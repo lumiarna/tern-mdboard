@@ -57,6 +57,20 @@ export type HealUntitledLinksOpts = {
 		fs_list: (string) -> { string },
 		known_worktrees: { any }?
 	) -> { { path: string?, cwd: string?, worktree_branch: string? } },
+	resolve_jsonl_paths_batch_async: ((
+		cwd: string,
+		home: string,
+		requests: { { session_id: string, worktree_branch: string? } },
+		fs_list: (string) -> { string },
+		known_worktrees: { any }?,
+		initial_cx: any?,
+		on_done: (results: { { path: string?, cwd: string?, worktree_branch: string? } }, done_cx: any?) -> (),
+		yield_timer: ((ms: number, fn: (cx: any?) -> ()) -> ())?,
+		now_ms: (() -> number)?,
+		slice_budget_ms: number?,
+		yield_ms: number?,
+		should_abort: (() -> boolean)?
+	) -> ())?,
 	known_worktrees: { any }?,
 	read_first_line_titles_batch: (
 		paths: { string },
@@ -72,6 +86,10 @@ export type HealUntitledLinksOpts = {
 	) -> (),
 	cx: any?,
 	use_miss_cooldown: boolean?,
+	timer: ((ms: number, fn: (cx: any?) -> ()) -> ())?,
+	slice_budget_ms: number?,
+	yield_ms: number?,
+	should_abort: (() -> boolean)?,
 }
 
 export type SourceSyncRuntime = {
@@ -2112,20 +2130,36 @@ end
 -- ============================================================================
 
 local heal_miss_until_ms: { [string]: number } = {}
+local heal_token_seq = 0
+local active_heal_token_by_pid: { [string]: number } = {}
 
 local function heal_miss_key(pid: string, session_id: string, worktree_branch: string?): string
 	return pid .. "\0" .. session_id:lower() .. "\0" .. (worktree_branch or "")
 end
 
+-- 作废在途标题自愈代数 token（供 `on_budget` 暂停丢弃定时器或项目卸载时调用，避免在途锁永久死锁）。
+function source_sync.cancel_active_heal(pid: string?): boolean
+	if pid == nil then
+		local had_any = next(active_heal_token_by_pid) ~= nil
+		table.clear(active_heal_token_by_pid)
+		return had_any
+	end
+	local had = active_heal_token_by_pid[pid] ~= nil
+	active_heal_token_by_pid[pid] = nil
+	return had
+end
+
 function source_sync.clear_heal_miss_cooldown(pid: string?, session_id: string?, worktree_branch: string?)
 	if pid == nil then
 		table.clear(heal_miss_until_ms)
+		table.clear(active_heal_token_by_pid)
 		return
 	end
 	if session_id ~= nil then
 		heal_miss_until_ms[heal_miss_key(pid, session_id, worktree_branch)] = nil
 		return
 	end
+	active_heal_token_by_pid[pid] = nil
 	local prefix = pid .. "\0"
 	for k, _ in pairs(heal_miss_until_ms) do
 		if text.starts_with(k, prefix) then
@@ -2134,7 +2168,41 @@ function source_sync.clear_heal_miss_cooldown(pid: string?, session_id: string?,
 	end
 end
 
+-- 纯内存预检：判断项目是否存在未处于冷却期的无标题会话链接，供调用方在无待自愈项时跳过 `list_repo_worktrees` 等磁盘 I/O。
+function source_sync.has_pending_untitled_links(
+	proj: state.ProjectState,
+	now_ms: number?,
+	use_miss_cooldown: boolean?
+): boolean
+	local check_cooldown = (use_miss_cooldown ~= false)
+	local eff_now = now_ms or 0
+	for _, st in pairs(proj.src_map) do
+		if st.body ~= "" then
+			for _, link in ipairs(task_body.extract_session_links(st.body)) do
+				if link.title == "" then
+					if not check_cooldown then
+						return true
+					end
+					local until_ms = heal_miss_until_ms[heal_miss_key(proj.cfg.pid, link.session_id, link.worktree_branch)]
+					if until_ms == nil or eff_now >= until_ms then
+						return true
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
 function source_sync.heal_untitled_links_for_project(proj: state.ProjectState, opts: HealUntitledLinksOpts)
+	local pid = proj.cfg.pid
+	if opts.should_abort ~= nil and opts.should_abort() then
+		return
+	end
+	if active_heal_token_by_pid[pid] ~= nil then
+		return
+	end
+
 	local use_miss_cooldown = (opts.use_miss_cooldown ~= false)
 	local now_ms = if use_miss_cooldown then opts.now_ms() else 0
 
@@ -2157,7 +2225,7 @@ function source_sync.heal_untitled_links_for_project(proj: state.ProjectState, o
 		local st = proj.src_map[id_key]
 		for _, link in ipairs(task_body.extract_session_links(st.body)) do
 			if link.title == "" then
-				local key = heal_miss_key(proj.cfg.pid, link.session_id, link.worktree_branch)
+				local key = heal_miss_key(pid, link.session_id, link.worktree_branch)
 				local until_ms = if use_miss_cooldown then heal_miss_until_ms[key] else nil
 				if until_ms == nil or now_ms >= until_ms then
 					table.insert(pending, {
@@ -2177,82 +2245,172 @@ function source_sync.heal_untitled_links_for_project(proj: state.ProjectState, o
 		return
 	end
 
-	local resolved = opts.resolve_jsonl_paths_batch(
+	local budget_ms = opts.slice_budget_ms or const.SLICE_MS
+	local yield_ms = opts.yield_ms or const.YIELD_MS
+	local entry_start_ms = if opts.timer ~= nil then opts.now_ms() else 0
+
+	heal_token_seq += 1
+	local my_token = heal_token_seq
+	active_heal_token_by_pid[pid] = my_token
+	local finished = false
+	local function finish_heal()
+		if not finished then
+			finished = true
+			if active_heal_token_by_pid[pid] == my_token then
+				active_heal_token_by_pid[pid] = nil
+			end
+		end
+	end
+	local function is_stale_or_aborted(): boolean
+		if active_heal_token_by_pid[pid] ~= my_token then
+			return true
+		end
+		if opts.should_abort ~= nil and opts.should_abort() then
+			return true
+		end
+		return false
+	end
+
+	local function on_resolved(
+		resolved: { { path: string?, cwd: string?, worktree_branch: string? } },
+		resolved_cx: any?
+	)
+		if is_stale_or_aborted() then
+			finish_heal()
+			return
+		end
+
+		local resolved_now = if use_miss_cooldown then opts.now_ms() else 0
+		type ResolvedHealTarget = {
+			id_key: string,
+			session_id: string,
+			orig_worktree_branch: string?,
+			worktree_branch: string?,
+			jsonl_path: string,
+		}
+		local targets: { ResolvedHealTarget } = {}
+		local jsonl_paths: { string } = {}
+		local path_seen: { [string]: boolean } = {}
+
+		for idx, item in ipairs(pending) do
+			local r = resolved[idx]
+			if r ~= nil and type(r.path) == "string" and r.path ~= "" then
+				local resolved_path = r.path
+				table.insert(targets, {
+					id_key = item.id_key,
+					session_id = item.session_id,
+					orig_worktree_branch = item.worktree_branch,
+					worktree_branch = item.worktree_branch or r.worktree_branch,
+					jsonl_path = resolved_path,
+				})
+				if not path_seen[resolved_path] then
+					path_seen[resolved_path] = true
+					table.insert(jsonl_paths, resolved_path)
+				end
+			elseif use_miss_cooldown then
+				heal_miss_until_ms[heal_miss_key(pid, item.session_id, item.worktree_branch)] =
+					resolved_now + const.HEAL_RETRY_COOLDOWN_MS
+			end
+		end
+		if #targets == 0 then
+			finish_heal()
+			return
+		end
+
+		local function start_read_titles(read_cx: any?)
+			if is_stale_or_aborted() then
+				finish_heal()
+				return
+			end
+			local ok_read, read_err = pcall(
+				opts.read_first_line_titles_batch,
+				jsonl_paths,
+				opts.process_run,
+				opts.fs_read,
+				opts.json_decode,
+				read_cx,
+				function(titles_by_path: { [string]: string }, done_cx: any?)
+					if is_stale_or_aborted() then
+						finish_heal()
+						return
+					end
+					local done_now = if use_miss_cooldown then opts.now_ms() else 0
+					local updates: { { id_key: string, session_id: string, title: string, worktree_branch: string? } } = {}
+					for _, target in ipairs(targets) do
+						local raw_title = titles_by_path[target.jsonl_path]
+						local trimmed_title = if type(raw_title) == "string" then text.trim(raw_title) else ""
+						if trimmed_title ~= "" then
+							if use_miss_cooldown then
+								heal_miss_until_ms[heal_miss_key(pid, target.session_id, target.orig_worktree_branch)] = nil
+								heal_miss_until_ms[heal_miss_key(pid, target.session_id, target.worktree_branch)] = nil
+							end
+							table.insert(updates, {
+								id_key = target.id_key,
+								session_id = target.session_id,
+								title = trimmed_title,
+								worktree_branch = target.worktree_branch,
+							})
+						elseif use_miss_cooldown then
+							heal_miss_until_ms[heal_miss_key(pid, target.session_id, target.orig_worktree_branch)] =
+								done_now + const.HEAL_RETRY_COOLDOWN_MS
+						end
+					end
+					finish_heal()
+					if #updates > 0 then
+						opts.apply_updates(updates, done_cx)
+					end
+				end
+			)
+			if not ok_read then
+				finish_heal()
+				error(read_err)
+			end
+		end
+
+		-- 若路径解析已在本切片内耗掉预算，先让步到下一时间片再读文件头，避免多阶段叠加击穿 50ms 预算。
+		if opts.timer ~= nil and (opts.now_ms() - entry_start_ms) >= budget_ms then
+			opts.timer(yield_ms, start_read_titles)
+			return
+		end
+		start_read_titles(resolved_cx)
+	end
+
+	if opts.resolve_jsonl_paths_batch_async ~= nil then
+		local ok_async, async_err = pcall(
+			opts.resolve_jsonl_paths_batch_async,
+			proj.cfg.agent_cwd,
+			opts.home,
+			requests,
+			opts.fs_list,
+			opts.known_worktrees,
+			opts.cx,
+			on_resolved,
+			opts.timer,
+			opts.now_ms,
+			budget_ms,
+			yield_ms,
+			is_stale_or_aborted
+		)
+		if not ok_async then
+			finish_heal()
+			error(async_err)
+		end
+		return
+	end
+
+	local ok_sync, resolved_or_err = pcall(
+		opts.resolve_jsonl_paths_batch,
 		proj.cfg.agent_cwd,
 		opts.home,
 		requests,
 		opts.fs_list,
 		opts.known_worktrees
 	)
-
-	type ResolvedHealTarget = {
-		id_key: string,
-		session_id: string,
-		orig_worktree_branch: string?,
-		worktree_branch: string?,
-		jsonl_path: string,
-	}
-	local targets: { ResolvedHealTarget } = {}
-	local jsonl_paths: { string } = {}
-	local path_seen: { [string]: boolean } = {}
-
-	for idx, item in ipairs(pending) do
-		local r = resolved[idx]
-		if r ~= nil and type(r.path) == "string" and r.path ~= "" then
-			local resolved_path = r.path
-			table.insert(targets, {
-				id_key = item.id_key,
-				session_id = item.session_id,
-				orig_worktree_branch = item.worktree_branch,
-				worktree_branch = item.worktree_branch or r.worktree_branch,
-				jsonl_path = resolved_path,
-			})
-			if not path_seen[resolved_path] then
-				path_seen[resolved_path] = true
-				table.insert(jsonl_paths, resolved_path)
-			end
-		elseif use_miss_cooldown then
-			heal_miss_until_ms[heal_miss_key(proj.cfg.pid, item.session_id, item.worktree_branch)] =
-				now_ms + const.HEAL_RETRY_COOLDOWN_MS
-		end
+	if not ok_sync then
+		finish_heal()
+		error(resolved_or_err)
 	end
-	if #targets == 0 then
-		return
-	end
-
-	opts.read_first_line_titles_batch(
-		jsonl_paths,
-		opts.process_run,
-		opts.fs_read,
-		opts.json_decode,
-		opts.cx,
-		function(titles_by_path: { [string]: string }, done_cx: any?)
-			local done_now = if use_miss_cooldown then opts.now_ms() else 0
-			local updates: { { id_key: string, session_id: string, title: string, worktree_branch: string? } } = {}
-			for _, target in ipairs(targets) do
-				local raw_title = titles_by_path[target.jsonl_path]
-				local trimmed_title = if type(raw_title) == "string" then text.trim(raw_title) else ""
-				if trimmed_title ~= "" then
-					if use_miss_cooldown then
-						heal_miss_until_ms[heal_miss_key(proj.cfg.pid, target.session_id, target.orig_worktree_branch)] = nil
-						heal_miss_until_ms[heal_miss_key(proj.cfg.pid, target.session_id, target.worktree_branch)] = nil
-					end
-					table.insert(updates, {
-						id_key = target.id_key,
-						session_id = target.session_id,
-						title = trimmed_title,
-						worktree_branch = target.worktree_branch,
-					})
-				elseif use_miss_cooldown then
-					heal_miss_until_ms[heal_miss_key(proj.cfg.pid, target.session_id, target.orig_worktree_branch)] =
-						done_now + const.HEAL_RETRY_COOLDOWN_MS
-				end
-			end
-			if #updates > 0 then
-				opts.apply_updates(updates, done_cx)
-			end
-		end
-	)
+	on_resolved(resolved_or_err, opts.cx)
 end
 
 -- ============================================================================

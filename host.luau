@@ -37,6 +37,7 @@ sync_host.set_ports({
 	now_ms = tern.now,
 	warn = store.warn,
 	resolve_jsonl_paths_batch = omp.resolve_jsonl_paths_batch,
+	resolve_jsonl_paths_batch_async = omp.resolve_jsonl_paths_batch_async,
 	list_repo_worktrees = git_worktree.list_repo_worktrees,
 	read_first_line_titles_batch = omp.read_first_line_titles_batch,
 })

@@ -2273,6 +2273,296 @@ test("heal_untitled_links_for_project does not re-insert a session unlinked duri
 	pcall(tern.fs.remove, tmp_root)
 end)
 
+test("omp.resolve_jsonl_paths_batch_async slices global fallback directories within budget and stops early once all found", function()
+	local home = "/Users/tester"
+	local cwd = "/Users/tester/work/tms"
+	local root_dir = omp.sessions_root_dir(home)
+	local main_enc = omp.encode_cwd(cwd, home)
+	local main_dir = root_dir .. "/" .. main_enc
+
+	local sid_hit = "019d0000-0000-7000-8000-00000000aa01"
+	local hit_fname = "2026-12-01T10-00-00-000Z_" .. sid_hit .. ".jsonl"
+	local root_entries: { string } = { main_enc }
+	local mock_dirs: { [string]: { string } } = {
+		[main_dir] = {},
+	}
+	for i = 1, 50 do
+		local enc = string.format("--Users-tester-old-proj-%02d--", i)
+		table.insert(root_entries, enc)
+		local full = root_dir .. "/" .. enc
+		if i == 25 then
+			mock_dirs[full] = { hit_fname }
+		else
+			mock_dirs[full] = {}
+		end
+	end
+	mock_dirs[root_dir] = root_entries
+
+	local clock_ms = 0
+	local total_fs_list = 0
+	local slice_fs_list = 0
+	local max_slice_fs_list = 0
+	local function mock_fs_list(dir: string): { string }
+		total_fs_list += 1
+		slice_fs_list += 1
+		clock_ms += 1
+		local entries = mock_dirs[dir]
+		if not entries then
+			error("no such dir: " .. dir)
+		end
+		return entries
+	end
+
+	local pending_timers: { (any) -> () } = {}
+	local async_results: { omp.ResolvedJsonlResult }? = nil
+	omp.resolve_jsonl_paths_batch_async(
+		cwd,
+		home,
+		{ { session_id = sid_hit } },
+		mock_fs_list,
+		nil,
+		nil,
+		function(res)
+			async_results = res
+		end,
+		function(_ms: number, fn: (any) -> ())
+			if slice_fs_list > max_slice_fs_list then
+				max_slice_fs_list = slice_fs_list
+			end
+			slice_fs_list = 0
+			table.insert(pending_timers, fn)
+		end,
+		function()
+			return clock_ms
+		end,
+		const.SLICE_MS,
+		const.YIELD_MS
+	)
+
+	local ticks = 0
+	while #pending_timers > 0 and ticks < 20 do
+		ticks += 1
+		local fn = table.remove(pending_timers, 1)
+		if fn then
+			fn(nil)
+		end
+	end
+	if slice_fs_list > max_slice_fs_list then
+		max_slice_fs_list = slice_fs_list
+	end
+
+	assert(async_results ~= nil, "async resolver invoked on_done")
+	equal(ticks >= 2, true, "global fallback yielded across multiple timer slices")
+	assert(max_slice_fs_list <= 14, "each timer slice stayed bounded (max_slice_fs_list=" .. tostring(max_slice_fs_list) .. ")")
+	-- 命中第 25 个目录后立即早停，不应扫描第 26..50 个目录
+	assert(total_fs_list <= 28, "stopped early after hitting target in dir #25 (total_fs_list=" .. tostring(total_fs_list) .. ")")
+	local sync_results = omp.resolve_jsonl_paths_batch(cwd, home, { { session_id = sid_hit } }, function(dir: string)
+		local entries = mock_dirs[dir]
+		if not entries then
+			error("no such dir: " .. dir)
+		end
+		return entries
+	end)
+	equal((async_results :: any)[1].path, sync_results[1].path, "async path matches sync resolver")
+end)
+
+test("orchestrator.heal_untitled_links_for_project slices global fallback IO, guards re-entry, and fast-skips when no untitled links", function()
+	local home = "/Users/tester"
+	local prev_home = command_env.cached_home
+	command_env.cached_home = home
+	source_sync.clear_heal_miss_cooldown()
+
+	local cwd = "/Users/tester/work/tms-sliced"
+	local root_dir = omp.sessions_root_dir(home)
+	local main_enc = omp.encode_cwd(cwd, home)
+	local main_dir = root_dir .. "/" .. main_enc
+
+	local sid_hit = "019d0000-0000-7000-8000-00000000bb01"
+	local sid_miss = "019d0000-0000-7000-8000-00000000bb02"
+	local hit_fname = "2026-12-01T10-00-00-000Z_" .. sid_hit .. ".jsonl"
+	local hit_dir = root_dir .. "/--Users-tester-old-tms-35--"
+	local hit_path = hit_dir .. "/" .. hit_fname
+
+	local root_entries: { string } = { main_enc }
+	local mock_dirs: { [string]: { string } } = {
+		[main_dir] = {},
+	}
+	for i = 1, 45 do
+		local enc = string.format("--Users-tester-old-tms-%02d--", i)
+		table.insert(root_entries, enc)
+		local full = root_dir .. "/" .. enc
+		mock_dirs[full] = if i == 35 then { hit_fname } else {}
+	end
+	mock_dirs[root_dir] = root_entries
+
+	local cfg: config.BoardConfig = {
+		root = cwd,
+		pid = "tms-slice-12345678",
+		name = "TMS",
+		scan_paths = {},
+		scan_interval_ms = 60000,
+		agent_cwd = cwd,
+	}
+	local proj = state.new_project_state(cfg, "/tmp/tern-board-tmsslice-data")
+
+	-- Case 1: 全是有标题的链接 -> 零 fs_list 直接返回
+	proj.src_map = {
+		t1 = {
+			path = cwd .. "/notes.md",
+			lane = "Doing",
+			raw_text = "Task 1 🆔 T1",
+			clean_title = "Task 1",
+			body = const.CHAT_EMOJI .. " " .. sid_hit .. " Already Titled",
+			id_status = "valid",
+			id = "T1",
+			id_key = "t1",
+			line = 1,
+			tags = {},
+		} :: any,
+	}
+	local fast_skip_fs_calls = 0
+	orchestrator.heal_untitled_links_for_project(proj, nil, {
+		fs_list = function(_dir: string): { string }
+			fast_skip_fs_calls += 1
+			return {}
+		end,
+		fs_read = function(_p: string): string
+			return ""
+		end,
+		json_decode = tern.json.decode,
+	})
+	equal(fast_skip_fs_calls, 0, "zero fs_list calls when no untitled links exist")
+
+	-- Case 2: 存在未命中 + 深层全局命中链接 -> 跨时间片扫描且在途防重入
+	proj.src_map = {
+		t1 = {
+			path = cwd .. "/notes.md",
+			lane = "Doing",
+			raw_text = "Task 1 🆔 T1",
+			clean_title = "Task 1",
+			body = const.CHAT_EMOJI .. " " .. sid_hit,
+			id_status = "valid",
+			id = "T1",
+			id_key = "t1",
+			line = 1,
+			tags = {},
+		} :: any,
+		t2 = {
+			path = cwd .. "/notes.md",
+			lane = "Doing",
+			raw_text = "Task 2 🆔 T2",
+			clean_title = "Task 2",
+			body = const.CHAT_EMOJI .. " " .. sid_miss,
+			id_status = "valid",
+			id = "T2",
+			id_key = "t2",
+			line = 2,
+			tags = {},
+		} :: any,
+	}
+
+	local clock_ms = 1000
+	local slice_fs_calls = 0
+	local max_slice_fs_calls = 0
+	local total_fs_calls = 0
+	local pending_timers: { (any) -> () } = {}
+	local healed_titles: { [string]: string } = {}
+
+	local deps: orchestrator.HealUntitledLinksDeps = {
+		fs_list = function(dir: string): { string }
+			total_fs_calls += 1
+			slice_fs_calls += 1
+			clock_ms += 2
+			local entries = mock_dirs[dir]
+			if not entries then
+				error("no such dir: " .. dir)
+			end
+			return entries
+		end,
+		fs_read = function(p: string): string
+			if p == hit_path then
+				return '{"type":"title","v":1,"title":"Deep Global History Title"}\n'
+			end
+			return ""
+		end,
+		process_run = function() end,
+		json_decode = tern.json.decode,
+		now_ms = function()
+			return clock_ms
+		end,
+		timer = function(_ms: number, fn: (any) -> ())
+			if slice_fs_calls > max_slice_fs_calls then
+				max_slice_fs_calls = slice_fs_calls
+			end
+			slice_fs_calls = 0
+			table.insert(pending_timers, fn)
+		end,
+		slice_io = true,
+		mutate_card = function(_p, id_key, patch, _cx)
+			if patch.session_link_upsert and patch.session_link_upsert.title then
+				healed_titles[id_key] = patch.session_link_upsert.title
+			end
+			return true, nil
+		end,
+	}
+
+	orchestrator.heal_untitled_links_for_project(proj, nil, deps)
+	assert(#pending_timers == 1, "first slice yielded before scanning all 45 global dirs")
+	local fs_before_reentry = total_fs_calls
+
+	-- 在途期间重复触发应被防重入守卫忽略
+	orchestrator.heal_untitled_links_for_project(proj, nil, deps)
+	equal(total_fs_calls, fs_before_reentry, "re-entrant heal skipped while first pass is in flight")
+	equal(#pending_timers, 1, "no duplicate timer scheduled on re-entrant call")
+
+	local ticks = 0
+	while #pending_timers > 0 and ticks < 30 do
+		ticks += 1
+		local fn = table.remove(pending_timers, 1)
+		if fn then
+			fn(nil)
+		end
+	end
+	if slice_fs_calls > max_slice_fs_calls then
+		max_slice_fs_calls = slice_fs_calls
+	end
+
+	assert(ticks >= 4, "45 global dirs spread across >= 4 timer slices (ticks=" .. tostring(ticks) .. ")")
+	assert(max_slice_fs_calls <= 12, "per-slice fs_list strictly bounded (max=" .. tostring(max_slice_fs_calls) .. ")")
+	equal(healed_titles["t1"], "Deep Global History Title", "deep global session healed across timer slices")
+	equal(healed_titles["t2"], nil, "missing session skipped cleanly")
+
+	-- Case 3: 在途期间触发 cancel_active_heal（模拟 on_budget 丢弃定时器）后，旧切片被代币拦截，新一轮可正常恢复不死锁
+	source_sync.clear_heal_miss_cooldown()
+	table.clear(healed_titles)
+	table.clear(pending_timers)
+	orchestrator.heal_untitled_links_for_project(proj, nil, deps)
+	assert(#pending_timers == 1, "new heal pass scheduled")
+	local stale_timer = table.remove(pending_timers, 1)
+	equal(source_sync.cancel_active_heal(proj.cfg.pid), true, "cancel_active_heal reports cancelled active pass")
+
+	-- 旧轮次迟到回调被 token 拦截，不应写入标题也不应阻塞新轮次
+	if stale_timer then
+		stale_timer(nil)
+	end
+	equal(healed_titles["t1"], nil, "cancelled stale slice did not mutate card")
+	equal(#pending_timers, 0, "cancelled stale slice stopped scheduling further timers")
+
+	-- 取消后可立即启动新一轮自愈并完成
+	orchestrator.heal_untitled_links_for_project(proj, nil, deps)
+	local recovery_ticks = 0
+	while #pending_timers > 0 and recovery_ticks < 30 do
+		recovery_ticks += 1
+		local fn = table.remove(pending_timers, 1)
+		if fn then
+			fn(nil)
+		end
+	end
+	command_env.cached_home = prev_home
+	source_sync.clear_heal_miss_cooldown()
+	equal(healed_titles["t1"], "Deep Global History Title", "new heal pass recovers cleanly after cancel_active_heal")
+end)
+
 test("draft manager deduplicates concurrent in-flight title probes on rapid on_title/on_agent_state events", function()
 	local sdir = "/tmp/mock-sessions-inflight"
 	local sid = "019d0000-0000-7000-8000-000000000099"
