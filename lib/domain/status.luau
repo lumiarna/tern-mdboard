@@ -466,11 +466,11 @@ local function make_worktree_segment(p: ProjectLike?): StatusSegment
 		local wt_prog = if type(p.wt_progress) == "string" and p.wt_progress ~= "" then p.wt_progress else nil
 		return {
 			text = if wt_prog then ("创建中: " .. wt_prog) else "创建 Worktree 中…",
-			icon = "git-branch",
+			icon = "branch",
 			tone = "muted",
 		}
 	end
-	return make_command_segment("新建 Worktree", "git-branch", "start-worktree")
+	return make_command_segment("新建 Worktree", "branch", "start-worktree")
 end
 
 -- 判断给定窗格是否处于匹配项目的已关联任务 omp Agent 窗格上下文中；

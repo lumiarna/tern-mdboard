@@ -165,7 +165,7 @@ local function build_conflict_pick_items(
 				label = string.format("[%s] %s · %s", entry.id, op_label, title_preview),
 				detail = detail_text,
 				group = "将执行的变更明细（选中打开文件查看）",
-				icon = "file-text",
+				icon = "doc",
 				action_kind = "open_file",
 				target_path = entry.path,
 				target_line = entry.line,
@@ -381,7 +381,7 @@ function commands.register(custom_cmd_fn: ((CommandDef) -> ())?)
 	register_cmd({
 		id = "open",
 		title = "MDBoard: 打开看板",
-		icon = "columns",
+		icon = "kanban",
 		run = run_open_board,
 	})
 
@@ -410,7 +410,7 @@ function commands.register(custom_cmd_fn: ((CommandDef) -> ())?)
 	register_cmd({
 		id = "edit-task",
 		title = "MDBoard: 编辑任务",
-		icon = "edit",
+		icon = "pen",
 		available = available_linked_agent_pane,
 		run = run_edit_task,
 	})
@@ -419,7 +419,7 @@ function commands.register(custom_cmd_fn: ((CommandDef) -> ())?)
 	register_cmd({
 		id = "start-worktree",
 		title = "MDBoard: 新建 Worktree",
-		icon = "git-branch",
+		icon = "branch",
 		available = available_undone_agent_pane,
 		run = cmd_worktree_create.run_start_worktree,
 	})

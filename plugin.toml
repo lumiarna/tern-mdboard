@@ -11,6 +11,6 @@ styles = ["styles.css"]
 [[blocks]]
 id = "main"
 title = "MDBoard"
-icon = "columns"
+icon = "kanban"
 palette = false
 

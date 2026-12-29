@@ -475,7 +475,7 @@ local function build_card_agent_strip(
 		}),
 		ui.button("新建 Worktree", {
 			key = "card-start-worktree",
-			icon = "git-branch",
+			icon = "branch",
 			size = "sm",
 			variant = "quiet",
 			title = "为该任务创建独立 Git Worktree 并启动 Agent 会话",
@@ -687,7 +687,7 @@ function board_cards.build_card_row(
 		title_row_children,
 		ui.button("", {
 			key = "card-edit-task",
-			icon = "edit",
+			icon = "pen",
 			size = "sm",
 			variant = "quiet",
 			role = "board.card-edit-btn",

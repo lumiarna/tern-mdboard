@@ -106,6 +106,7 @@ local function build_scan_paths_field(ui: any, state: ConfigEditorUiState): any
 		local row_items: { any } = {
 			ui.node("input", {
 				key = input_key,
+				variant = "field",
 				role = "board.cfg-input-grow",
 				text = row.value,
 				cursor = cursor_if_focused(state, input_key, row.value, state.cursors[input_key]),
@@ -190,6 +191,7 @@ local function build_exclude_tags_field(ui: any, state: ConfigEditorUiState): an
 			ui.row({
 				ui.node("input", {
 					key = "cfg-exclude-tag-input",
+					variant = "field",
 					role = "board.cfg-input-grow",
 					text = state.exclude_tag_input,
 					cursor = cursor_if_focused(state, "cfg-exclude-tag-input", state.exclude_tag_input, state.exclude_tag_cursor),
@@ -225,6 +227,7 @@ local function build_tag_sessions_field(ui: any, state: ConfigEditorUiState): an
 		local row_items: { any } = {
 			ui.node("input", {
 				key = tag_key,
+				variant = "field",
 				role = "board.cfg-ts-tag",
 				text = row.tag,
 				cursor = cursor_if_focused(state, tag_key, row.tag, state.cursors[tag_key]),
@@ -232,6 +235,7 @@ local function build_tag_sessions_field(ui: any, state: ConfigEditorUiState): an
 			}),
 			ui.node("input", {
 				key = sess_key,
+				variant = "field",
 				role = "board.cfg-ts-session",
 				text = row.session,
 				cursor = cursor_if_focused(state, sess_key, row.session, state.cursors[sess_key]),
@@ -239,6 +243,7 @@ local function build_tag_sessions_field(ui: any, state: ConfigEditorUiState): an
 			}),
 			ui.node("input", {
 				key = cwd_key,
+				variant = "field",
 				role = "board.cfg-ts-cwd",
 				text = row.cwd,
 				cursor = cursor_if_focused(state, cwd_key, row.cwd, state.cursors[cwd_key]),
@@ -420,7 +425,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 				icon = "x",
 				size = "sm",
 				variant = "quiet",
-				title = "关闭配置",
+				title = "关闭（Esc）",
 				actions = { click = "config-close" },
 			})
 		)
@@ -447,6 +452,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 	local inbox_nodes: { any } = {
 		ui.node("input", {
 			key = "cfg-inbox-path",
+			variant = "field",
 			role = "board.cfg-input-full",
 			text = state.draft.inbox_path,
 			cursor = cursor_if_focused(state, "cfg-inbox-path", state.draft.inbox_path, state.cursors["cfg-inbox-path"]),
@@ -462,6 +468,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 	local interval_nodes: { any } = {
 		ui.node("input", {
 			key = "cfg-scan-interval",
+			variant = "field",
 			role = "board.cfg-input-full",
 			text = state.draft.scan_interval,
 			cursor = cursor_if_focused(state, "cfg-scan-interval", state.draft.scan_interval, state.cursors["cfg-scan-interval"]),
@@ -475,6 +482,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 	local default_tag_nodes: { any } = {
 		ui.node("input", {
 			key = "cfg-default-tag",
+			variant = "field",
 			role = "board.cfg-input-full",
 			text = state.draft.default_tag,
 			cursor = cursor_if_focused(state, "cfg-default-tag", state.draft.default_tag, state.cursors["cfg-default-tag"]),
@@ -500,6 +508,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 	local agent_cwd_nodes: { any } = {
 		ui.node("input", {
 			key = "cfg-agent-cwd",
+			variant = "field",
 			role = "board.cfg-input-full",
 			text = state.draft.agent_cwd,
 			cursor = cursor_if_focused(state, "cfg-agent-cwd", state.draft.agent_cwd, state.cursors["cfg-agent-cwd"]),
@@ -539,7 +548,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 					ui.button("继续编辑", {
 						key = "cfg-close-cancel",
 						size = "md",
-						variant = "default",
+						variant = "quiet",
 						actions = { click = "config-cancel-close" },
 					}),
 					ui.button("放弃并关闭", {
@@ -562,7 +571,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 					ui.button("取消", {
 						key = "cfg-overwrite-cancel",
 						size = "md",
-						variant = "default",
+						variant = "quiet",
 						actions = { click = "config-cancel-overwrite" },
 					}),
 					ui.button("确认覆盖重建", {
@@ -609,7 +618,7 @@ function M.build_overlay(ui: any, state: ConfigEditorUiState, cols: number): any
 				ui.button("取消", {
 					key = "cfg-cancel",
 					size = "md",
-					variant = "default",
+					variant = "quiet",
 					disabled = state.saving or is_cleaning,
 					actions = { click = "config-close" },
 				})

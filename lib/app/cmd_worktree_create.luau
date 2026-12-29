@@ -628,7 +628,7 @@ local function prompt_worktree_branch(
 	cx:prompt({
 		value = default_branch,
 		placeholder = "输入 Worktree 分支名",
-		icon = "git-branch",
+		icon = "branch",
 		action = "创建 Worktree",
 	}):next(function(input: string?, _perr: string?, prompt_cx: WindowCx?)
 		if input == nil or not prompt_cx then

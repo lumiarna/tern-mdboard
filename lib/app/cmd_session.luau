@@ -446,7 +446,7 @@ local function resolve_agent_pane_board_and_run(
 	end
 	cx:pick({
 		placeholder = "选择目标看板",
-		icon = "columns",
+		icon = "kanban",
 		items = items,
 	}):next(function(choice: PickItem?, _err: string?, pick_cx: WindowCx?)
 		if not choice or not pick_cx then

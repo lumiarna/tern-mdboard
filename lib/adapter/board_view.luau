@@ -1221,6 +1221,7 @@ local function build_ai_config_phase(ui: any, ai_state: AiUiState): (string, { a
 		),
 		ui.node("input", {
 			key = "ai-guidance-input",
+			variant = "field",
 			text = ai_state.guidance,
 			cursor = if type(ai_state.guidance_cursor) == "number"
 				then math.max(0, math.min(text.utf16_len(ai_state.guidance), ai_state.guidance_cursor))
@@ -1260,7 +1261,7 @@ local function build_ai_config_phase(ui: any, ai_state: AiUiState): (string, { a
 		ui.button("取消", {
 			key = "ai-close",
 			size = "md",
-			variant = "default",
+			variant = "quiet",
 			actions = { click = "close-modal" },
 		}),
 		ui.button("开始分析 (" .. tostring(ai_state.candidate_count) .. " 条)", {
@@ -1288,7 +1289,7 @@ local function build_ai_running_phase(ui: any, ai_state: AiUiState): (string, { 
 		ui.button("取消分析", {
 			key = "ai-cancel",
 			size = "md",
-			variant = "default",
+			variant = "quiet",
 			actions = { click = "ai-cancel" },
 		}),
 		ui.button("后台等待", {
@@ -1310,18 +1311,18 @@ local function build_ai_error_phase(ui: any, ai_state: AiUiState): (string, { an
 		local foot_btns: { any } = {
 			ui.button("关闭", {
 				key = "ai-close",
-				size = "sm",
+				size = "md",
 				variant = "quiet",
 				actions = { click = "close-modal" },
 			}),
 			ui.button("返回预览", {
 				key = "ai-back-preview",
-				size = "sm",
+				size = "md",
 				actions = { click = "ai-back-preview" },
 			}),
 			ui.button("重试应用", {
 				key = "ai-retry",
-				size = "sm",
+				size = "md",
 				variant = "primary",
 				actions = { click = "ai-apply" },
 			}),
@@ -1332,18 +1333,18 @@ local function build_ai_error_phase(ui: any, ai_state: AiUiState): (string, { an
 	local foot_btns: { any } = {
 		ui.button("关闭", {
 			key = "ai-close",
-			size = "sm",
+			size = "md",
 			variant = "quiet",
 			actions = { click = "close-modal" },
 		}),
 		ui.button("修改设置", {
 			key = "ai-back",
-			size = "sm",
+			size = "md",
 			actions = { click = "ai-back-config" },
 		}),
 		ui.button("重试", {
 			key = "ai-retry",
-			size = "sm",
+			size = "md",
 			variant = "primary",
 			actions = { click = "ai-start" },
 		}),
@@ -1469,7 +1470,7 @@ local function build_ai_preview_phase(ui: any, plan: board_ai.AiPrioritizePlan):
 		ui.button("取消", {
 			key = "ai-close",
 			size = "md",
-			variant = "default",
+			variant = "quiet",
 			actions = { click = "close-modal" },
 		}),
 		ui.button(apply_label, {
@@ -1510,6 +1511,21 @@ local function build_ai_prioritize_modal(ui: any, ai_state: AiUiState): any
 		head = head_title,
 		foot = "layer.modal-ai-prioritize.modal-ai-foot",
 	}
+	if ai_state.phase ~= "running" then
+		table.insert(
+			body_nodes,
+			1,
+			ui.button("", {
+				key = "ai-close-x",
+				icon = "x",
+				size = "sm",
+				variant = "quiet",
+				title = "关闭（Esc）",
+				actions = { click = "close-modal" },
+			})
+		)
+		overlay_props["end"] = "layer.modal-ai-prioritize.ai-close-x"
+	end
 	-- 仅在初始配置阶段允许点击遮罩关闭；分析中/写回中/预览/报错阶段禁止误触遮罩导致弹窗突然消失
 	if ai_state.phase == "config" then
 		overlay_props.actions = { outside = "close-modal" }
@@ -1528,12 +1544,20 @@ local function build_custom_date_modal(ui: any, today: string, cd_state: CustomD
 		elseif cd_state.current_value and text.is_valid_date_yyyy_mm_dd(cd_state.current_value) then cd_state.current_value
 		else nil
 
+	local close_x = ui.button("", {
+		key = "custom-date-close-x",
+		icon = "x",
+		size = "sm",
+		variant = "quiet",
+		title = "关闭（Esc）",
+		actions = { click = "close-modal" },
+	})
 	local foot = with_props(
 		ui.row({
 			ui.button("取消", {
 				key = "custom-date-cancel",
 				size = "md",
-				variant = "default",
+				variant = "quiet",
 				actions = { click = "close-modal" },
 			}),
 			ui.button("确定", {
@@ -1547,6 +1571,7 @@ local function build_custom_date_modal(ui: any, today: string, cd_state: CustomD
 	)
 
 	local body_nodes: { any } = {
+		close_x,
 		foot,
 		ui.text({ ui.span(cd_state.card_title, "muted") }),
 		ui.node("calendar", {
@@ -1557,6 +1582,7 @@ local function build_custom_date_modal(ui: any, today: string, cd_state: CustomD
 		}),
 		ui.node("input", {
 			key = "custom-date-input",
+			variant = "field",
 			text = cd_state.input_text,
 			cursor = if type(cd_state.input_cursor) == "number"
 				then math.max(0, math.min(text.utf16_len(cd_state.input_text), cd_state.input_cursor))
@@ -1575,6 +1601,7 @@ local function build_custom_date_modal(ui: any, today: string, cd_state: CustomD
 		size = "sm",
 		modal = true,
 		head = head_title,
+		["end"] = "layer.modal-custom-date.custom-date-close-x",
 		foot = "layer.modal-custom-date.modal-custom-date-foot",
 		actions = { outside = "close-modal" },
 	}, body_nodes)
@@ -1584,10 +1611,18 @@ local function build_merge_confirm_modal(ui: any, mc: MergeConfirmUiState): any
 	local is_blocked = (mc.callout_blocked == true)
 	local move_options = mc.move_options or {}
 	local has_move = (#move_options > 0)
+	local close_x = ui.button("", {
+		key = "merge-close-x",
+		icon = "x",
+		size = "sm",
+		variant = "quiet",
+		title = "关闭（Esc）",
+		actions = { click = "close-modal" },
+	})
 	local foot_btns: { any } = {
 		ui.button("取消", {
 			key = "merge-cancel",
-			size = "sm",
+			size = "md",
 			variant = "quiet",
 			actions = { click = "close-modal" },
 		}),
@@ -1598,7 +1633,7 @@ local function build_merge_confirm_modal(ui: any, mc: MergeConfirmUiState): any
 			foot_btns,
 			ui.button(opt.label, {
 				key = "drop-move-" .. opt.id,
-				size = "sm",
+				size = "md",
 				variant = if idx == 1 then "primary" else nil,
 				actions = { click = "drop-choice-move=" .. opt.id },
 			})
@@ -1609,15 +1644,16 @@ local function build_merge_confirm_modal(ui: any, mc: MergeConfirmUiState): any
 		foot_btns,
 		ui.button("合并到 " .. mc.target_id, {
 			key = "merge-confirm",
-			size = "sm",
+			size = "md",
 			variant = if has_move then nil else "primary",
 			disabled = is_blocked,
 			actions = if is_blocked then nil else { click = "merge-confirm" },
 		})
 	)
 
-	local foot = with_props(ui.row(foot_btns), { key = "modal-merge-foot" })
+	local foot = with_props(ui.row(foot_btns), { key = "modal-merge-foot", role = "board.modal-foot" })
 	local body_nodes: { any } = {
+		close_x,
 		foot,
 		ui.text({
 			ui.span("源任务：", "muted"),
@@ -1678,6 +1714,7 @@ local function build_merge_confirm_modal(ui: any, mc: MergeConfirmUiState): any
 		size = "sm",
 		modal = true,
 		head = head_title,
+		["end"] = "layer.modal-merge-confirm.merge-close-x",
 		foot = "layer.modal-merge-confirm.modal-merge-foot",
 		actions = { outside = "close-modal" },
 	}, body_nodes)
@@ -1789,7 +1826,7 @@ local function build_task_editor_overlay(
 		icon = "x",
 		size = "sm",
 		variant = "quiet",
-		title = "关闭编辑层 (Esc)",
+		title = "关闭（Esc）",
 		actions = { click = "close-modal" },
 	})
 
@@ -2000,6 +2037,7 @@ local function build_task_editor_overlay(
 			ui.row({
 				ui.node("input", {
 					key = "editor-tag-input",
+					variant = "field",
 					text = tag_text,
 					cursor = tag_cursor,
 					placeholder = "添加标签并回车…",
@@ -2065,7 +2103,7 @@ local function build_task_editor_overlay(
 			})
 			local rm_btn = ui.button("", {
 				key = "editor-session-rm-" .. tostring(idx),
-				icon = "trash",
+				icon = "x",
 				variant = "quiet",
 				size = "sm",
 				role = "board.ed-session-rm",
@@ -2096,7 +2134,7 @@ local function build_task_editor_overlay(
 			}),
 			ui.button("新建 Worktree", {
 				key = "editor-start-worktree",
-				icon = "git-branch",
+				icon = "branch",
 				size = "sm",
 				variant = "quiet",
 				actions = { click = "start-worktree=" .. ed.id_key },
@@ -2306,6 +2344,7 @@ local function build_task_editor_overlay(
 			auto_row_items,
 			ui.node("input", {
 				key = "editor-auto-start-time-input",
+				variant = "field",
 				text = time_text,
 				cursor = time_cursor,
 				placeholder = "HH:MM（可选）",
