@@ -378,21 +378,6 @@ end
 
 local function handle_change_event(st: BlockState, ev: UiEvent, cx: BlockCx)
 	local leaf = node_leaf_key(ev)
-	if leaf == "toggle-future-start" then
-		local show_future = if type(ev.checked) == "boolean" then ev.checked else st.hide_future_start
-		st.hide_future_start = not show_future
-		host_sync.save_view_prefs(st)
-		host_sync.compute_projection(st)
-		cx:save()
-		return
-	end
-	if leaf == "toggle-show-done" then
-		st.show_done = if type(ev.checked) == "boolean" then ev.checked else not st.show_done
-		host_sync.save_view_prefs(st)
-		host_sync.compute_projection(st)
-		cx:save()
-		return
-	end
 	if host_edit.handle_date_change(st, leaf, ev, cx) then
 		return
 	end
@@ -479,6 +464,19 @@ local ACTION_HANDLERS: { [string]: ActionHandler } = {
 			host_sync.compute_projection(st)
 			cx:save()
 		end
+	end,
+	["toggle-future-start"] = function(st, ev, _val, cx)
+		local show_future = if type(ev.checked) == "boolean" then ev.checked else st.hide_future_start
+		st.hide_future_start = not show_future
+		host_sync.save_view_prefs(st)
+		host_sync.compute_projection(st)
+		cx:save()
+	end,
+	["toggle-show-done"] = function(st, ev, _val, cx)
+		st.show_done = if type(ev.checked) == "boolean" then ev.checked else not st.show_done
+		host_sync.save_view_prefs(st)
+		host_sync.compute_projection(st)
+		cx:save()
 	end,
 	["edit-task"] = function(st, _ev, val, cx)
 		if val ~= "" then

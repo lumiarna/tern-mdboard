@@ -430,41 +430,40 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 	end
 
 	local show_future_checked = (ui_state.hide_future_start == false)
-	local show_future_toggle = ui.node("el", {
-		key = "show-future-group",
-		tag = "label",
-		role = "board.tb-group board.tb-checkbox",
-		title = "勾选后在当前视图与范围中显示未开始任务",
-	}, {
-		ui.node("el", {
-			key = "toggle-future-start",
-			tag = "input",
-			type = "checkbox",
-			name = "show_future_start",
-			checked = show_future_checked,
-		}),
-		ui.text({
-			ui.span(
-				"未开始 (" .. tostring(proj.future_start_count) .. ")",
-				if show_future_checked then nil else "muted"
-			),
-		}),
-	})
-
-	local show_done_toggle = ui.node("el", {
-		key = "show-done-group",
-		tag = "label",
-		role = "board.tb-group board.tb-checkbox",
-		title = "勾选后在当前视图与范围中显示已完成任务",
-	}, {
-		ui.node("el", {
-			key = "toggle-show-done",
-			tag = "input",
-			type = "checkbox",
-			name = "show_done",
-			checked = show_done_checked,
-		}),
-		ui.text({ ui.span("已完成 (" .. tostring(proj.total_done) .. ")", if show_done_checked then nil else "muted") }),
+	local active_filter_labels: { string } = {}
+	if show_future_checked then
+		table.insert(active_filter_labels, "未开始")
+	end
+	if show_done_checked then
+		table.insert(active_filter_labels, "已完成")
+	end
+	local active_filter_count = #active_filter_labels
+	local filter_menu_title = if active_filter_count > 0
+		then "显示筛选（已开启：" .. table.concat(active_filter_labels, "、") .. "）"
+		else "显示筛选"
+	local filter_menu = ui.node("menu", {
+		key = "filter-menu",
+		role = "board.tb-group board.tb-filter-menu",
+		icon = "funnel",
+		text = if active_filter_count > 0 then tostring(active_filter_count) else nil,
+		trigger = "quiet",
+		size = "md",
+		variant = "dense",
+		tone = if active_filter_count > 0 then "accent" else nil,
+		title = filter_menu_title,
+		items = {
+			{ header = "显示范围" },
+			{
+				id = "toggle-future-start",
+				label = "未开始 (" .. tostring(proj.future_start_count) .. ")",
+				checked = show_future_checked,
+			},
+			{
+				id = "toggle-show-done",
+				label = "已完成 (" .. tostring(proj.total_done) .. ")",
+				checked = show_done_checked,
+			},
+		},
 	})
 
 	local search_cursor = if type(ui_state.search_cursor) == "number"
@@ -524,6 +523,7 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 			icon = "plus",
 			size = "md",
 			variant = "primary",
+			role = "board.add-task-btn",
 			title = "在当前项目新建任务",
 			actions = { click = "add-task" },
 		}),
@@ -545,8 +545,7 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 	if slice_group ~= nil then
 		table.insert(top_row_items, slice_group)
 	end
-	table.insert(top_row_items, show_future_toggle)
-	table.insert(top_row_items, show_done_toggle)
+	table.insert(top_row_items, filter_menu)
 	table.insert(
 		top_row_items,
 		with_props(ui.row(right_actions), { key = "toolbar-right", role = "board.toolbar-right" })

@@ -19,7 +19,7 @@ _Avoid_: Raw text, task text, summary
 ### Board & Views
 
 **Board**（看板）:
-直连 Host 内存权威投影的多维任务工作台（Block ID 为 `mdboard.main`），按 **View**、**Scope** 及顶部「未开始」「已完成」开关投影 **Source Task**，支持拖拽排期与同 Block 编辑直写源笔记。
+直连 Host 内存权威投影的多维任务工作台（Block ID 为 `mdboard.main`），按 **View**、**Scope** 及顶栏「显示筛选」菜单中的「未开始」「已完成」选项投影 **Source Task**，支持拖拽排期与同 Block 编辑直写源笔记。
 _Avoid_: 整理台, Organizer, task list
 
 **Lane**（泳道）:
@@ -39,7 +39,7 @@ _Avoid_: Filter, 视图过滤, 今日
 _Avoid_: P0–P5（UI 展示时）, 紧急度
 
 **Hard Deadline**（硬截止）:
-截止日期已到今天或逾期的任务（默认仅计入未完成任务；勾选顶部「已完成」后同步按同一日期规则纳入已完成任务），不受 **Scope** 与未开始折叠隐藏；在日期视图首个时间栏中亦不受搜索过滤隐藏。
+截止日期已到今天或逾期的任务（默认仅计入未完成任务；在顶栏「显示筛选」菜单中勾选「已完成」后同步按同一日期规则纳入已完成任务），不受 **Scope** 与未开始折叠隐藏；在日期视图首个时间栏中亦不受搜索过滤隐藏。
 _Avoid_: 死线任务, 逾期任务（与 **Soft Plan** 混用时）
 
 **Soft Plan**（软计划）:

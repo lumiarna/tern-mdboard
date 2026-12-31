@@ -40,7 +40,7 @@ Tern 命令面板注册 6 条 `MDBoard:` 命令（[commands.luau](../../lib/adap
 
 - **单向 `Done` 门禁与同构泳道行**：
   - **进入 `Done` 唯一管线**：未完成卡片进入 `Done` 仅走 `complete-task`，入口含命令面板 `MDBoard: 完成任务`、卡片泳道行与编辑层的独立 `✓ Done` 按钮。普通泳道切换（`set-lane` / `editor-set-lane`）仅限 `Backlog`、`Ready`、`Doing`、`Review` 四个活跃泳道，禁止绕过收口直接写入 `Done`。在编辑层点击 `✓ Done` 时，系统先同步落盘未保存的标题、备注与时刻改动，再派发完成命令，不做前端乐观覆写。
-  - **退出 `Done`（Reopen）**：勾开 `已完成 (N)` 后，在看板选中已完成卡片（展开泳道行）或编辑层点击任意活跃泳道即可直接 Reopen，自动剥离 `✅` / `❌`；不回滚或删除此前已生成的下期周期任务（对齐 Obsidian Tasks）。
+  - **退出 `Done`（Reopen）**：在顶栏「显示筛选」菜单中勾选 `已完成 (N)` 后，在看板选中已完成卡片（展开泳道行）或编辑层点击任意活跃泳道即可直接 Reopen，自动剥离 `✅` / `❌`；不回滚或删除此前已生成的下期周期任务（对齐 Obsidian Tasks）。
 - **派发开工（`Backlog / Ready` → `Doing`）**：在卡片或编辑层点击「新建会话」/「新建 Worktree」，或在已关联任务的 `omp` `Agent Pane` 触发 `MDBoard: 新建 Worktree`。插件将 `Source Task` 推入 `Doing`（`[/]`），按 `#tag` 路由至目标 `Tern Session`（含 Worktree 时先建分支并直写 `🌿 <branch>`），再按可选的 `🤖 <model>` 构造 `omp` 命令（自动拆分 `--model` 与 `--thinking`）。随后插件粘贴标题与用户正文草稿（剥离 `💬`/`🌿`/`⚠️` 行，空标题时仅粘贴正文）；人工确认回车后，直写绑定 `💬 <uuid> [🌿 <branch>] [<title>]`。
 - **关联已有任务 / 关联会话（`Backlog / Ready` → `Doing`）**：在未关联任务的本地 `omp` `Agent Pane` 点击状态栏「关联任务」或运行 `MDBoard: 关联任务`，从目标看板按统一排序规则平铺展示的未完成非 Callout 任务中挑选目标（配置 `agent.tag_sessions` 时自动隐藏指向其他仓库目录或标签冲突的任务）；确认后直写 `💬 <uuid> [🌿 <branch>] [<title>]`、将 `Backlog` / `Ready` 推进至 `Doing`（`Doing` / `Review` 保持原泳道）、在唯一匹配具体 `#tag` 且无冲突时自动补标并保持焦点在当前窗格。看板卡片与编辑层的「关联会话」同步遵循相同的 `Backlog` / `Ready` → `Doing` 推进规则与 Callout 写回拦截。
 - **`⚡ [HH:MM]` 到期自动派发**：扫描完成后，`cmd_auto_start` 筛选带 `⚡` 标记、未绑定会话的 `Backlog` / `Ready` 任务，取 `gate_date = max(⏳, 🛫)`（均无视同当天），满足 `(gate_date < today) or (gate_date == today and now_hhmm >= (auto_start_time or "00:00"))` 时串行入队启动 `omp` Agent Session，并记录失败抑制以防反复重拉；非法模型配置会报错并进入失败抑制而不回落默认模型。

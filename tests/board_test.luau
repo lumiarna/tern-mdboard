@@ -1581,21 +1581,30 @@ test("show_done checkbox filters, orders, isolates drag/AI, and persists across 
 	end
 	equal(keys_order[1], "view-group", "priority toolbar has view-group")
 	equal(keys_order[2], "slice-group", "priority toolbar has slice-group")
-	equal(keys_order[3], "show-future-group", "priority toolbar places show-future-group right before show-done-group")
-	equal(keys_order[4], "show-done-group", "priority toolbar places show-done-group right after show-future-group")
-	local future_cb_node = assert(find_node(view_prio.main, "toggle-future-start"))
-	equal(future_cb_node.p.type, "checkbox", "toggle-future-start is a checkbox")
-	equal(future_cb_node.p.checked, false, "future checkbox reflects hide_future_start=true")
+	equal(keys_order[3], "filter-menu", "priority toolbar places filter-menu right after slice-group")
+	local filter_menu_node = assert(find_node(view_prio.main, "filter-menu"))
+	equal(filter_menu_node.k, "menu", "filter-menu is a native menu node")
+	equal(filter_menu_node.p.icon, "funnel", "filter-menu uses official funnel icon")
+	equal(filter_menu_node.p.trigger, "quiet", "filter-menu trigger uses quiet variant")
+	equal(filter_menu_node.p.tone, "accent", "filter-menu highlights accent tone when a filter is active")
+	equal(filter_menu_node.p.text, "1", "filter-menu shows active filter count")
+	local filter_items = filter_menu_node.p.items
+	equal(filter_items[2].id, "toggle-future-start", "filter-menu contains toggle-future-start item")
+	equal(filter_items[2].checked, false, "future menu item reflects hide_future_start=true")
 	equal(
-		tree_text(assert(find_node(view_prio.main, "show-future-group"))):find("未开始 %(1%)", 1) ~= nil,
+		tostring(filter_items[2].label):find("未开始 %(1%)", 1) ~= nil,
 		true,
-		"future checkbox label shows future_start_count"
+		"future menu item label shows future_start_count"
 	)
 	local sub_row = find_node(view_prio.main, "toolbar-sub")
 	equal(if sub_row ~= nil then find_node(sub_row, "toggle-future-start") else nil, nil, "toolbar-sub no longer renders duplicate future-start button")
-	local cb_node = assert(find_node(view_prio.main, "toggle-show-done"))
-	equal(cb_node.p.checked, true, "checkbox reflects show_done=true")
-	equal(tree_text(assert(find_node(view_prio.main, "show-done-group"))):find("已完成 %(4%)", 1) ~= nil, true, "checkbox label shows total_done count")
+	equal(filter_items[3].id, "toggle-show-done", "filter-menu contains toggle-show-done item")
+	equal(filter_items[3].checked, true, "done menu item reflects show_done=true")
+	equal(
+		tostring(filter_items[3].label):find("已完成 %(4%)", 1) ~= nil,
+		true,
+		"done menu item label shows total_done count"
+	)
 
 	-- 优先级列中每张卡片独占单子元素 drag 容器（禁用同组排序并允许同组卡片 drop 合并）
 	local pl_p2 = assert(find_node(view_prio.main, "pl-p2"))
@@ -1619,7 +1628,7 @@ test("show_done checkbox filters, orders, isolates drag/AI, and persists across 
 	equal(find_node(card_a2, "card-dates"), nil, "selected done card hides date quick buttons")
 	equal(find_node(card_a2, "card-edit-task") ~= nil, true, "selected done card keeps edit icon button")
 
-	-- 日期视图下工具栏无 slice-group，show-done-group 紧跟 view-group
+	-- 日期视图下工具栏无 slice-group，filter-menu 紧跟 view-group
 	local view_date = board_view.build(ui, proj_date, layout, {
 		project_name = "demo",
 		view = "date",
@@ -1639,8 +1648,7 @@ test("show_done checkbox filters, orders, isolates drag/AI, and persists across 
 		end
 	end
 	equal(date_keys[1], "view-group", "date toolbar has view-group")
-	equal(date_keys[2], "show-future-group", "date toolbar places show-future-group right after view-group")
-	equal(date_keys[3], "show-done-group", "date toolbar places show-done-group right after show-future-group")
+	equal(date_keys[2], "filter-menu", "date toolbar places filter-menu right after view-group")
 	local dl_done = assert(find_node(view_date.main, "dl-done-6_unplanned-p3"))
 	equal(dl_done.p.drag, nil, "date done list disables same-group reorder drag")
 	equal(dl_done.p.drop, "drop-date-priority", "date done list supports cross-priority drop")
@@ -1660,14 +1668,15 @@ test("show_done checkbox filters, orders, isolates drag/AI, and persists across 
 		local st1 = h.def.init(fake_cx, { root_dir }, { view = "priority", priority_slice = "all" })
 		equal(st1.show_done, false, "legacy saved without show_done defaults to false")
 
-		-- 触发 checkbox change 事件开启 show_done
+		-- 触发 filter-menu action 事件开启 show_done
 		h.def.event(st1, {
-			ev = "change",
-			id = "main.toolbar.toolbar-top.show-done-group.toggle-show-done",
+			ev = "action",
+			id = "main.toolbar.toolbar-top.filter-menu",
+			act = "toggle-show-done",
 			checked = true,
 		}, fake_cx)
-		equal(st1.show_done, true, "change event turns show_done on")
-		equal(saved_count >= 1, true, "change event triggers cx:save()")
+		equal(st1.show_done, true, "action event turns show_done on")
+		equal(saved_count >= 1, true, "action event triggers cx:save()")
 
 		-- 拖拽已完成卡片 A2 到其他优先级组支持直写更新优先级
 		h.def.event(st1, {
@@ -1682,11 +1691,12 @@ test("show_done checkbox filters, orders, isolates drag/AI, and persists across 
 		h.def.event(st1, { ev = "action", act = "select", value = "a2" }, fake_cx)
 		equal(st1.selected_id, "a2", "selected done card a2 while show_done=true")
 		h.def.event(st1, {
-			ev = "change",
-			id = "main.toolbar.toolbar-top.show-done-group.toggle-show-done",
+			ev = "action",
+			id = "main.toolbar.toolbar-top.filter-menu",
+			act = "toggle-show-done",
 			checked = false,
 		}, fake_cx)
-		equal(st1.show_done, false, "change event turns show_done off")
+		equal(st1.show_done, false, "action event turns show_done off")
 		equal(st1.selected_id ~= "a2", true, "turning off show_done clears hidden done selection")
 		equal(st1.selected_id, "a1", "selection falls back to first visible open card")
 		local enter_handled = h.def.key(st1, { name = "enter" }, fake_cx)
@@ -1698,32 +1708,36 @@ test("show_done checkbox filters, orders, isolates drag/AI, and persists across 
 		)
 		st1.active_modal = nil
 
-		-- 重新开启 show_done，并通过未开始复选框切换 hide_future_start、验证选中回落与持久化恢复
+		-- 重新开启 show_done，并通过 filter-menu 切换 hide_future_start、验证选中回落与持久化恢复
 		h.def.event(st1, {
-			ev = "change",
-			id = "main.toolbar.toolbar-top.show-done-group.toggle-show-done",
+			ev = "action",
+			id = "main.toolbar.toolbar-top.filter-menu",
+			act = "toggle-show-done",
 			checked = true,
 		}, fake_cx)
 		equal(st1.hide_future_start, true, "default hide_future_start is true")
 		h.def.event(st1, {
-			ev = "change",
-			id = "main.toolbar.toolbar-top.show-future-group.toggle-future-start",
+			ev = "action",
+			id = "main.toolbar.toolbar-top.filter-menu",
+			act = "toggle-future-start",
 			checked = true,
 		}, fake_cx)
-		equal(st1.hide_future_start, false, "checking future checkbox sets hide_future_start=false")
+		equal(st1.hide_future_start, false, "checking future menu item sets hide_future_start=false")
 		h.def.event(st1, { ev = "action", act = "select", value = "a7" }, fake_cx)
 		equal(st1.selected_id, "a7", "selected future-start card a7 while unfolded")
 		h.def.event(st1, {
-			ev = "change",
-			id = "main.toolbar.toolbar-top.show-future-group.toggle-future-start",
+			ev = "action",
+			id = "main.toolbar.toolbar-top.filter-menu",
+			act = "toggle-future-start",
 			checked = false,
 		}, fake_cx)
-		equal(st1.hide_future_start, true, "unchecking future checkbox sets hide_future_start=true")
+		equal(st1.hide_future_start, true, "unchecking future menu item sets hide_future_start=true")
 		equal(st1.selected_id ~= "a7", true, "hiding future-start clears hidden card selection")
 		-- 再次勾选以便验证持久化恢复
 		h.def.event(st1, {
-			ev = "change",
-			id = "main.toolbar.toolbar-top.show-future-group.toggle-future-start",
+			ev = "action",
+			id = "main.toolbar.toolbar-top.filter-menu",
+			act = "toggle-future-start",
 			checked = true,
 		}, fake_cx)
 
@@ -2239,8 +2253,9 @@ test("tag view groups, ordering, collapse, drag writeback, and done drag across 
 		-- 切换到标签视图并开启已完成
 		h.def.event(st, { ev = "action", act = "set-view", value = "tag" }, fake_cx)
 		h.def.event(st, {
-			ev = "change",
-			id = "main.toolbar.toolbar-top.show-done-group.toggle-show-done",
+			ev = "action",
+			id = "main.toolbar.toolbar-top.filter-menu",
+			act = "toggle-show-done",
 			checked = true,
 		}, fake_cx)
 		equal(st.view, "tag", "set-view switches to tag")
@@ -2269,8 +2284,9 @@ test("tag view groups, ordering, collapse, drag writeback, and done drag across 
 		h.def.event(st_new_pane, { ev = "action", act = "select", value = "t3" }, new_pane_cx)
 		equal(st_new_pane.selected_id, "t3", "selected done card t3 in tag view")
 		h.def.event(st_new_pane, {
-			ev = "change",
-			id = "main.toolbar.toolbar-top.show-done-group.toggle-show-done",
+			ev = "action",
+			id = "main.toolbar.toolbar-top.filter-menu",
+			act = "toggle-show-done",
 			checked = false,
 		}, new_pane_cx)
 		equal(st_new_pane.selected_id, "t4", "hiding done card in tag view falls back to first visible open card")
