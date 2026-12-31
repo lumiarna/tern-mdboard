@@ -1813,14 +1813,17 @@ local function build_editor_date_field(
 	)
 end
 
-local function build_task_editor_overlay(
+type TaskEditorParts = {
+	close_x: any,
+	foot: any,
+	field_nodes: { any },
+}
+
+local function build_task_editor_parts(
 	ui: any,
 	today: string,
-	ed: TaskEditorUiState,
-	cols: number
-): any
-	local is_narrow = (type(cols) == "number" and cols > 0 and cols < 80)
-
+	ed: TaskEditorUiState
+): TaskEditorParts
 	local close_x = ui.button("", {
 		key = "editor-close-x",
 		icon = "x",
@@ -2376,9 +2379,7 @@ local function build_task_editor_overlay(
 		)
 	end
 
-	local body_nodes: { any } = {
-		close_x,
-		foot,
+	local field_nodes: { any } = {
 		build_editor_field_group(ui, "editor-title-field", "标题", title_nodes),
 		build_editor_field_group(ui, "editor-lane-field", "泳道", lane_nodes, "board.ed-inline-group board.ed-section-start"),
 		build_editor_field_group(ui, "editor-priority-field", "优先级", {
@@ -2394,7 +2395,27 @@ local function build_task_editor_overlay(
 		build_editor_field_group(ui, "editor-notes-field", "备注", notes_nodes),
 	}
 	if #session_nodes > 0 then
-		table.insert(body_nodes, build_editor_field_group(ui, "editor-sessions-field", "会话与操作", session_nodes, "board.ed-section-start"))
+		table.insert(field_nodes, build_editor_field_group(ui, "editor-sessions-field", "会话与操作", session_nodes, "board.ed-section-start"))
+	end
+
+	return {
+		close_x = close_x,
+		foot = foot,
+		field_nodes = field_nodes,
+	}
+end
+
+local function build_task_editor_overlay(
+	ui: any,
+	today: string,
+	ed: TaskEditorUiState,
+	cols: number
+): any
+	local is_narrow = (type(cols) == "number" and cols > 0 and cols < 80)
+	local parts = build_task_editor_parts(ui, today, ed)
+	local body_nodes: { any } = { parts.close_x, parts.foot }
+	for _, node in ipairs(parts.field_nodes) do
+		table.insert(body_nodes, node)
 	end
 
 	local overlay_props: { [string]: any } = {
@@ -2414,6 +2435,72 @@ local function build_task_editor_overlay(
 	end
 
 	return ui.node("overlay", overlay_props, body_nodes)
+end
+
+function board_view.build_standalone_editor(
+	ui: any,
+	today: string,
+	ed: TaskEditorUiState?,
+	opts: {
+		target_id: string?,
+		has_scanned: boolean?,
+	}?
+): { main: any, dock: any?, layer: any? }
+	if ed == nil then
+		local is_loading = opts ~= nil and opts.has_scanned == false
+		local id_label = if opts ~= nil and type(opts.target_id) == "string" and opts.target_id ~= ""
+			then opts.target_id:upper()
+			else "任务"
+		local empty_children: { any } = {
+			ui.text({ ui.span(if is_loading then ("正在加载 " .. id_label .. "…") else ("未找到 " .. id_label), "strong") }),
+			ui.text({
+				ui.span(
+					if is_loading then "扫描完成后将自动展示编辑表单。" else "该任务可能已被删除或尚未同步。",
+					"muted"
+				),
+			}),
+		}
+		if not is_loading then
+			table.insert(
+				empty_children,
+				ui.button("关闭", {
+					key = "editor-empty-close",
+					size = "sm",
+					variant = "quiet",
+					actions = { click = "close-modal" },
+				})
+			)
+		end
+		return {
+			main = with_props(ui.col(empty_children), { key = "editor-empty", role = "board.empty-state" }),
+			dock = nil,
+			layer = nil,
+		}
+	end
+
+	local parts = build_task_editor_parts(ui, today, ed)
+	local header = with_props(
+		ui.row({
+			with_props(
+				ui.row({
+					ui.text({ ui.span(ed.card_id, "strong") }),
+					ui.text({ ui.span(ed.lane, "muted") }),
+				}),
+				{ key = "editor-head-meta", role = "board.ed-standalone-meta" }
+			),
+			parts.close_x,
+		}),
+		{ key = "editor-header", role = "board.ed-standalone-head" }
+	)
+	local form_body = with_props(ui.col(parts.field_nodes), {
+		key = "modal-task-editor",
+		role = "board.modal-task-editor board.ed-standalone-body",
+	})
+	return {
+		main = with_props(ui.col({ header, form_body }), { role = "board.ed-standalone-shell" }),
+		dock = parts.foot,
+		layer = nil,
+	}
 end
 
 -- ============================================================================

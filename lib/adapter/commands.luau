@@ -68,7 +68,7 @@ local function run_edit_task(cx: WindowCx)
 	local host = cmd_ports.host()
 	host.resolve_focused_or_selected_card_async(
 		cx,
-		function(aborted, _, proj, id_key, src_task, _card_tags, next_cx)
+		function(aborted, linked_pane, proj, id_key, src_task, _card_tags, next_cx)
 			if aborted then
 				return
 			end
@@ -82,10 +82,14 @@ local function run_edit_task(cx: WindowCx)
 				return
 			end
 
-			board_bridge.open_board_in_tab(active_cx, proj, {
-				op = "open_editor",
-				id_key = id_key,
-			})
+			if linked_pane ~= nil then
+				board_bridge.open_editor_beside(active_cx, proj, id_key, linked_pane)
+			else
+				board_bridge.open_board_in_tab(active_cx, proj, {
+					op = "open_editor",
+					id_key = id_key,
+				})
+			end
 		end
 	)
 end

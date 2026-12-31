@@ -9,6 +9,7 @@
 
 local agent_probe = require("../lib/infra/agent/agent_probe")
 local board_bridge = require("../lib/adapter/board_bridge")
+local cmd_ports = require("../lib/app/cmd_ports")
 local cmd_session = require("../lib/app/cmd_session")
 local cmd_worktree_create = require("../lib/app/cmd_worktree_create")
 local command_env = require("../lib/infra/host/command_env")
@@ -1164,7 +1165,7 @@ test("omp Agent Pane Add task: single/multi board matching, tag_sessions auto-ta
 		"card body preserves original session title and worktree branch"
 	)
 
-	-- Edit task from the linked Agent Pane opens Board and pushes open_editor for the owning card
+	-- Edit task from the linked Agent Pane opens standalone editor block beside the session pane (no board tab switch)
 	focused_pane = {
 		pane = 8801,
 		kind = "agent",
@@ -1173,11 +1174,7 @@ test("omp Agent Pane Add task: single/multi board matching, tag_sessions auto-ta
 	}
 	last_opened_block_kind = nil
 	registered["edit-task"].run(make_cx())
-	equal(last_opened_block_kind, const.BOARD_BLOCK_KIND, "edit-task opens board.main from an agent pane")
-	local edit_cmd = (tern.kv.get(const.KV_BOARD_CMD) or {})[notes_proj.cfg.pid]
-	assert(type(edit_cmd) == "table", "edit-task writes open_editor command to KV_BOARD_CMD")
-	equal(edit_cmd.op, "open_editor", "edit-task command op is open_editor")
-	equal(edit_cmd.id_key, card_notes.id_key, "edit-task command targets the linked card")
+	equal(last_opened_block_kind, const.EDITOR_BLOCK_KIND, "edit-task opens mdboard.editor beside an agent pane")
 
 	-- 3. Subsequent `Open session` on this card focuses live pane 8801 directly instead of spawning duplicate
 	notes_proj.last_selected_id_key = card_notes.id_key
@@ -7693,6 +7690,228 @@ test("空 omp 窗格先进入 working 再落盘 omp_session_file 时，尾随重
 	command_env.set_hooks(prev_hooks)
 	pcall(tern.fs.remove, tmp_base)
 
+	if not ok_run then
+		error(run_err, 0)
+	end
+end)
+
+test("open_editor_beside: same-tab cross-project editor is not reused; only same-tab same-project editor is reused", function()
+	local root_a = "/tmp/mdboard-cross-proj-a"
+	local root_b = "/tmp/mdboard-cross-proj-b"
+	local pid_a = path_util.compute_pid(root_a)
+	local pid_b = path_util.compute_pid(root_b)
+
+	local proj_b = {
+		cfg = {
+			pid = pid_b,
+			root = root_b,
+			name = "proj-b",
+		},
+	} :: any
+
+	local prev_board_panes = tern.kv.get(const.KV_BOARD_PANES)
+	local prev_board_cmd = tern.kv.get(const.KV_BOARD_CMD)
+
+	local focused_id = 502
+	local panes_list: { any } = {}
+	local focus_calls: { number } = {}
+	local opened_calls: { { kind: string, args: { string }, how: string?, opts: any } } = {}
+
+	local fake_cx: any = {
+		session = {
+			focused = function()
+				return focused_id
+			end,
+			tab_of = function(_, pid_num: number)
+				for _, p in ipairs(panes_list) do
+					if p.pane == pid_num then
+						return p.tab
+					end
+				end
+				return nil
+			end,
+			panes = function()
+				return panes_list
+			end,
+		},
+		layout = {
+			focus = function(_, pid_num: number)
+				table.insert(focus_calls, pid_num)
+			end,
+		},
+		new_block = function(_, kind: string, args: { string }, how: string?, opts: any)
+			table.insert(opened_calls, { kind = kind, args = args, how = how, opts = opts })
+			return 600 + #opened_calls
+		end,
+		toast = function() end,
+	}
+
+	local ok_run, run_err = pcall(function()
+		-- 1) 同 Tab 存在项目 A 的 editor + 一个无法识别归属的 editor + 另一个 Tab 的项目 B editor -> 均不复用，直接新开
+		tern.kv.set(const.KV_BOARD_PANES, {
+			["510"] = pid_a,
+			["520"] = pid_b,
+		})
+		panes_list = {
+			{ pane = 501, tab = 1, kind = "agent", cwd = root_a },
+			{ pane = 502, tab = 1, kind = "agent", cwd = root_b },
+			{ pane = 510, tab = 1, kind = "block", block = const.EDITOR_BLOCK_KIND },
+			{ pane = 511, tab = 1, kind = "block", block = const.EDITOR_BLOCK_KIND },
+			{ pane = 520, tab = 2, kind = "block", block = const.EDITOR_BLOCK_KIND },
+		}
+
+		board_bridge.open_editor_beside(fake_cx, proj_b, "b1")
+		equal(#focus_calls, 0, "does not focus project A, unknown, or other-tab editor pane")
+		equal(#opened_calls, 1, "opens a new editor block beside project B agent pane")
+		equal(opened_calls[1].kind, const.EDITOR_BLOCK_KIND, "new block kind is mdboard.editor")
+		equal(opened_calls[1].how, "beside", "new block opens beside")
+		equal(opened_calls[1].opts and opened_calls[1].opts.ratio, 0.32, "new block uses compact 0.32 split ratio")
+		equal(opened_calls[1].args[1], root_b, "new block receives project B root")
+		equal(opened_calls[1].args[2], "b1", "new block receives normalized target id_key")
+
+		-- 2) 同 Tab 存在项目 B 的 editor -> 复用聚焦并向该 pane 下发定向 open_editor
+		tern.kv.set(const.KV_BOARD_PANES, {
+			["510"] = pid_a,
+			["512"] = pid_b,
+		})
+		table.insert(panes_list, { pane = 512, tab = 1, kind = "block", block = const.EDITOR_BLOCK_KIND })
+
+		board_bridge.open_editor_beside(fake_cx, proj_b, "b2")
+		equal(#opened_calls, 1, "reuses existing same-tab same-project editor without spawning another")
+		equal(#focus_calls, 1, "focuses same-tab same-project editor")
+		equal(focus_calls[1], 512, "focused pane is project B editor 512")
+		local cmd = (tern.kv.get(const.KV_BOARD_CMD) or {})[pid_b]
+		assert(type(cmd) == "table", "writes targeted open_editor command to KV_BOARD_CMD")
+		equal(cmd.op, "open_editor", "command op is open_editor")
+		equal(cmd.id_key, "b2", "command targets b2")
+		equal(cmd.target_pane, 512, "command targets pane 512")
+	end)
+
+	tern.kv.set(const.KV_BOARD_PANES, prev_board_panes)
+	tern.kv.set(const.KV_BOARD_CMD, prev_board_cmd)
+	if not ok_run then
+		error(run_err, 0)
+	end
+end)
+
+test("edit-task: delayed async RPC anchors editor to original linked_pane even after focus switches to board or another tab", function()
+	local root_p = "/tmp/mdboard-delayed-focus-proj"
+	local pid_p = path_util.compute_pid(root_p)
+	local proj_p = {
+		cfg = {
+			pid = pid_p,
+			root = root_p,
+			name = "delayed-proj",
+		},
+	} :: any
+
+	local prev_ports = cmd_ports.get()
+	local prev_host = cmd_ports.host()
+	local prev_board_panes = tern.kv.get(const.KV_BOARD_PANES)
+	local prev_board_cmd = tern.kv.get(const.KV_BOARD_CMD)
+
+	local focused_id = 701
+	local panes_list: { any } = {
+		{ pane = 701, tab = 1, kind = "agent", cwd = root_p },
+		{ pane = 702, tab = 2, kind = "block", block = const.BOARD_BLOCK_KIND, cwd = root_p },
+	}
+	local opened_calls: { { kind: string, args: { string }, how: string?, opts: any } } = {}
+	local focus_calls: { number } = {}
+	local pending_cb: ((
+		aborted: boolean,
+		linked_pane: number?,
+		proj: state.ProjectState?,
+		id_key: string?,
+		src_task: any,
+		tags: { string }?,
+		next_cx: WindowCx?
+	) -> ())? = nil
+
+	local fake_cx: any = {
+		session = {
+			focused = function()
+				return focused_id
+			end,
+			tab_of = function(_, pane_id: number)
+				for _, p in ipairs(panes_list) do
+					if p.pane == pane_id then
+						return p.tab
+					end
+				end
+				return nil
+			end,
+			panes = function()
+				return panes_list
+			end,
+			sessions = function()
+				return { { current = true, tabs = { 1, 2 } } }
+			end,
+		},
+		layout = {
+			focus = function(_, pane_id: number)
+				table.insert(focus_calls, pane_id)
+			end,
+		},
+		new_block = function(_, kind: string, args: { string }, how: string?, opts: any)
+			table.insert(opened_calls, { kind = kind, args = args, how = how, opts = opts })
+			return 750 + #opened_calls
+		end,
+		toast = function() end,
+	}
+
+	local registered: { [string]: any } = {}
+	commands.register(function(def: any)
+		registered[def.id] = def
+	end)
+
+	local stub_host = table.clone(prev_host :: any)
+	stub_host.resolve_focused_or_selected_card_async = function(_cx: WindowCx, on_done: any)
+		pending_cb = on_done
+	end
+	stub_host.read_board_pane_pids = function()
+		return tern.kv.get(const.KV_BOARD_PANES)
+	end
+	local next_ports = table.clone(prev_ports :: any)
+	next_ports.host = stub_host
+	cmd_ports.set(next_ports)
+
+	local ok_run, run_err = pcall(function()
+		tern.kv.set(const.KV_BOARD_PANES, {})
+
+		-- 1) 在 Tab 1 的 Agent Pane 701 触发 edit-task，RPC 返回前用户切到 Tab 2 的看板窗格 702
+		registered["edit-task"].run(fake_cx)
+		assert(pending_cb ~= nil, "edit-task invoked resolve_focused_or_selected_card_async")
+		focused_id = 702
+
+		-- 异步回调返回原始 linked_pane = 701 -> 仍在 701 旁分屏新开编辑器，不跳转到看板抽屉
+		local cb1 = pending_cb :: any
+		cb1(false, 701, proj_p, "d1", { id = "D1", clean_title = "Delayed task" }, {}, fake_cx)
+		equal(#focus_calls, 0, "does not focus board pane 702")
+		equal(#opened_calls, 1, "opens standalone editor block")
+		equal(opened_calls[1].kind, const.EDITOR_BLOCK_KIND, "opened block is mdboard.editor")
+		equal(opened_calls[1].how, "beside", "opened beside original agent pane")
+		equal(opened_calls[1].opts and opened_calls[1].opts.target, 701, "opts.target anchors to original linked_pane 701")
+		equal(opened_calls[1].opts and opened_calls[1].opts.ratio, 0.32, "opts.ratio preserved")
+
+		-- 2) Tab 1 已有同项目编辑器 751，聚焦仍在 Tab 2 看板 702 时再次延迟回调 -> 复用 Tab 1 的 751
+		tern.kv.set(const.KV_BOARD_PANES, { ["751"] = pid_p })
+		table.insert(panes_list, { pane = 751, tab = 1, kind = "block", block = const.EDITOR_BLOCK_KIND })
+		pending_cb = nil
+		registered["edit-task"].run(fake_cx)
+		assert(pending_cb ~= nil, "second edit-task invoked async resolver")
+		local cb2 = pending_cb :: any
+		cb2(false, 701, proj_p, "d2", { id = "D2", clean_title = "Second task" }, {}, fake_cx)
+		equal(#opened_calls, 1, "reuses existing editor in linked_pane tab 1 without opening in tab 2")
+		equal(#focus_calls, 1, "focuses editor 751 in tab 1")
+		equal(focus_calls[1], 751, "focused pane is 751")
+		local cmd = (tern.kv.get(const.KV_BOARD_CMD) or {})[pid_p]
+		equal(cmd and cmd.target_pane, 751, "command targets pane 751")
+		equal(cmd and cmd.id_key, "d2", "command targets d2")
+	end)
+
+	cmd_ports.set(prev_ports)
+	tern.kv.set(const.KV_BOARD_PANES, prev_board_panes)
+	tern.kv.set(const.KV_BOARD_CMD, prev_board_cmd)
 	if not ok_run then
 		error(run_err, 0)
 	end

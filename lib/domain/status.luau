@@ -146,6 +146,19 @@ function status.is_board_pane(pane: PaneLike?): boolean
 	return prog == const.BOARD_BLOCK_KIND or prog == qualified
 end
 
+function status.is_editor_pane(pane: PaneLike?): boolean
+	if not pane or status.is_remote_pane(pane) then
+		return false
+	end
+	local qualified = "plugin." .. const.EDITOR_BLOCK_KIND
+	local b = pane.block
+	if b == const.EDITOR_BLOCK_KIND or b == qualified then
+		return true
+	end
+	local prog = pane.program
+	return prog == const.EDITOR_BLOCK_KIND or prog == qualified
+end
+
 -- 核心不变量 1：仅精确路径/目录匹配，绝不匹配父目录或前缀子串。
 local function resolve_exact_path<P>(raw_target: string?, projects_by_pid: { [string]: P }): P?
 	if not raw_target or raw_target == "" then
@@ -218,6 +231,27 @@ function status.is_project_board_pane(
 	board_pane_pids: { [string]: string }?
 ): boolean
 	if not pane or not status.is_board_pane(pane) then
+		return false
+	end
+	if pane.pane ~= nil and board_pane_pids ~= nil then
+		local pid = board_pane_pids[tostring(pane.pane)]
+		if type(pid) == "string" and pid ~= "" then
+			return pid == project_pid
+		end
+	end
+	if type(pane.cwd) == "string" and pane.cwd ~= "" then
+		return path_util.normalize(pane.cwd) == path_util.normalize(project_root)
+	end
+	return false
+end
+
+function status.is_project_editor_pane(
+	pane: PaneLike?,
+	project_pid: string,
+	project_root: string,
+	board_pane_pids: { [string]: string }?
+): boolean
+	if not pane or not status.is_editor_pane(pane) then
 		return false
 	end
 	if pane.pane ~= nil and board_pane_pids ~= nil then

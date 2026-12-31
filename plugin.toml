@@ -14,3 +14,9 @@ title = "MDBoard"
 icon = "kanban"
 palette = false
 
+[[blocks]]
+id = "editor"
+title = "编辑任务"
+icon = "pen"
+palette = false
+

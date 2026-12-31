@@ -251,7 +251,8 @@ local function handle_native_focus_event(st: BlockState, ev: UiEvent, cx: BlockC
 		or leaf == "editor-auto-start-time-input"
 	then
 		if st.active_modal ~= nil and st.active_modal.kind == "task_editor" then
-			set_focus_state(st, cx, leaf :: host_sync.FocusedField, ev.id or ("layer.modal-task-editor." .. leaf))
+			local prefix = if st.standalone_editor == true then "main.modal-task-editor." else "layer.modal-task-editor."
+			set_focus_state(st, cx, leaf :: host_sync.FocusedField, ev.id or (prefix .. leaf))
 		end
 	elseif host_config.is_config_field_key(leaf) then
 		if st.active_modal ~= nil and st.active_modal.kind == "config_editor" then
@@ -311,7 +312,7 @@ local function move_selected_card(st: BlockState, cx: BlockCx, delta: number): b
 	st.selection_cleared = false
 	host_sync.sync_pane_selection_kv(st, false)
 	if st.active_modal ~= nil and st.active_modal.kind == "task_editor" and next_id ~= nil then
-		host_edit.open_editor(st, cx, next_id, false)
+		host_edit.open_editor(st, cx, next_id)
 	end
 	return true
 end
@@ -481,7 +482,7 @@ local ACTION_HANDLERS: { [string]: ActionHandler } = {
 	end,
 	["edit-task"] = function(st, _ev, val, cx)
 		if val ~= "" then
-			host_edit.open_editor(st, cx, val, false)
+			host_edit.open_editor(st, cx, val)
 		end
 	end,
 	["select"] = function(st, _ev, val, cx)
@@ -491,7 +492,7 @@ local ACTION_HANDLERS: { [string]: ActionHandler } = {
 			st.selection_cleared = false
 			host_sync.sync_pane_selection_kv(st, false)
 			if st.active_modal ~= nil and st.active_modal.kind == "task_editor" then
-				host_edit.open_editor(st, cx, norm, false)
+				host_edit.open_editor(st, cx, norm)
 			end
 		end
 	end,
@@ -649,6 +650,9 @@ local function apply_board_cmd(st: BlockState, cx: BlockCx, msg: any, from_kv: b
 	if type(msg) ~= "table" or msg.kind ~= const.BOARD_CMD_KIND or msg.pid ~= st.pid then
 		return false
 	end
+	if type(msg.target_pane) == "number" and msg.target_pane ~= st.pane_id then
+		return false
+	end
 	local cmd_id = if type(msg.cmd_id) == "string" and msg.cmd_id ~= "" then msg.cmd_id else nil
 	if cmd_id == nil then
 		if from_kv == true then
@@ -686,12 +690,18 @@ local function apply_board_cmd(st: BlockState, cx: BlockCx, msg: any, from_kv: b
 	else
 		host_sync.reload_from_memory(st, true)
 		if op == "select_card" then
+			if st.standalone_editor == true then
+				return false
+			end
 			st.selected_id = id_key
 			st.selection_cleared = false
 			host_sync.sync_pane_selection_kv(st, false)
 			applied = true
 		elseif op == "open_editor" then
-			applied = host_edit.open_editor(st, cx, id_key, false)
+			if st.standalone_editor == true then
+				st.editor_target_id_key = id_key
+			end
+			applied = host_edit.open_editor(st, cx, id_key)
 		end
 	end
 	host_sync.clear_board_cmd_for_pid(st.pid, cmd_id)
@@ -715,7 +725,9 @@ local function start_background_poll(st: BlockState, cx: BlockCx)
 			st.stopped = true
 			host_sync.unregister_peer(st.pid, cx.pane)
 			host_sync.register_pane_pid_kv(cx.pane, nil)
-			host_sync.clear_pane_selection_kv(cx.pane)
+			if st.standalone_editor ~= true then
+				host_sync.clear_pane_selection_kv(cx.pane)
+			end
 			return
 		end
 		host_sync.schedule_timer(const.BOARD_AGENT_POLL_MS, poll)
@@ -935,7 +947,7 @@ function M.create_block(): BlockDef<BlockState>
 			if k.name == "enter" then
 				local proj = st.projection or host_sync.compute_projection(st)
 				if st.selected_id ~= nil and proj.cards_by_key[st.selected_id] ~= nil then
-					host_edit.open_editor(st, cx, st.selected_id, false)
+					host_edit.open_editor(st, cx, st.selected_id)
 					return true
 				end
 				return false
@@ -1005,6 +1017,221 @@ function M.create_block(): BlockDef<BlockState>
 				end
 				host_sync.send_window_action(st, cx, win_params)
 				host_sync.schedule_fast_refresh(st, cx)
+			end
+		end,
+	}
+end
+
+function M.create_editor_block(): BlockDef<BlockState>
+	local function dispatch_card_window_op(st: BlockState, cx: BlockCx, act: string, val: string)
+		local card_id = val
+		local sid: string? = nil
+		if act == "open-session" then
+			local parsed_id, parsed_sid = val:match("^([^:]+):(.+)$")
+			if parsed_id and parsed_sid and parsed_sid ~= "" then
+				card_id = parsed_id
+				sid = parsed_sid
+			end
+		end
+		if act == "start-session" then
+			if not host_sync.mark_starting_session(st, cx, card_id) then
+				return
+			end
+		end
+		local win_params: { [string]: string } = { op = act, id = card_id }
+		if sid ~= nil then
+			win_params.sid = sid
+		end
+		host_sync.send_window_action(st, cx, win_params)
+		host_sync.schedule_fast_refresh(st, cx)
+	end
+
+	return {
+		font = "sans",
+		features = { "edit", "undo" },
+
+		init = function(cx: BlockCx, args: { string }, saved: any): BlockState
+			local root = host_sync.resolve_project_root(args, saved, cx.cwd)
+			local pid = path_util.compute_pid(root)
+			local name = path_util.basename(root)
+			local sv: SavedState = if type(saved) == "table" then saved else {}
+			local raw_id = if type(args) == "table" and type(args[2]) == "string" and args[2] ~= ""
+				then args[2]
+				elseif type(sv.id_key) == "string" and sv.id_key ~= "" then sv.id_key
+				else nil
+			local target_id_key = if raw_id ~= nil then raw_id:lower() else nil
+
+			local st: BlockState = {
+				pane_id = cx.pane,
+				project_root = root,
+				project_name = name,
+				pid = pid,
+				layout_path = path_util.layout_path(pid, host_sync.get_ports().data_dir()),
+				layout_sha = "",
+				agent_sig = "",
+				runtime_sig = "",
+				tasks_rev_seen = -1,
+				is_syncing = false,
+				has_scanned = false,
+				missing_config = false,
+				config_error = nil,
+				scan_paths_error = nil,
+				inbox_path_error = nil,
+				default_tag_conflict_warning = nil,
+				wt_state = nil,
+				wt_progress = nil,
+				src_map = {},
+				layout = board_model.default_layout(),
+				layout_corrupt = false,
+				agent_by_session = {},
+				starting_sessions = {},
+				seen_cmd_ids = {},
+				seen_cmd_id_order = {},
+				view = "priority",
+				priority_slice = "all",
+				search_by_view = host_sync.default_search_by_view(),
+				search_focused = false,
+				focused_field = nil,
+				hide_future_start = false,
+				show_done = true,
+				selected_id = target_id_key,
+				selection_cleared = false,
+				last_synced_selection = nil,
+				active_modal = nil,
+				standalone_editor = true,
+				editor_target_id_key = target_id_key,
+				on_editor_closed = function(s: BlockState)
+					if not s.stopped then
+						s.stopped = true
+						pcall(function()
+							cx:exit()
+						end)
+					end
+				end,
+				on_board_reloaded = function(s: BlockState)
+					if s.active_modal ~= nil and s.active_modal.kind == "task_editor" then
+						host_edit.sync_from_board(s)
+					elseif type(s.editor_target_id_key) == "string" and s.editor_target_id_key ~= "" then
+						host_edit.open_editor(s, cx, s.editor_target_id_key)
+					end
+				end,
+				ai = { phase = "config" },
+				ai_scope = "unassigned",
+				ai_guidance = "",
+				ai_guidance_cursor = 0,
+				ai_guidance_undo = {},
+				ai_run_token = 0,
+				ai_last_undo = nil,
+				ai_undoing = false,
+				projection = nil,
+				stopped = false,
+			}
+
+			host_sync.reload_from_memory(st, true)
+			if type(target_id_key) == "string" and target_id_key ~= "" then
+				host_edit.open_editor(st, cx, target_id_key)
+			end
+			poll_board_cmd_kv(st, cx)
+			host_sync.register_peer(st, cx)
+			host_sync.register_pane_pid_kv(cx.pane, pid)
+			start_background_poll(st, cx)
+			return st
+		end,
+
+		unmount = function(st: BlockState, cx: BlockCx)
+			if not st.stopped then
+				host_edit.flush_dirty_text(st, cx)
+			end
+			st.stopped = true
+			host_sync.unregister_peer(st.pid, cx.pane)
+			if not host_sync.is_pane_alive(cx.pane) then
+				host_sync.register_pane_pid_kv(cx.pane, nil)
+			end
+		end,
+
+		title = function(st: BlockState): string?
+			local target = st.editor_target_id_key
+			local proj = st.projection
+			local card = if proj ~= nil and type(target) == "string" then proj.cards_by_key[target] else nil
+			if card ~= nil then
+				local preview = text.trim(card.clean_title or "")
+				if preview ~= "" then
+					return string.format("编辑 %s · %s", card.id, preview)
+				end
+				return "编辑 " .. card.id
+			end
+			if type(target) == "string" and target ~= "" then
+				return "编辑 " .. target:upper()
+			end
+			return "编辑任务"
+		end,
+
+		save = function(st: BlockState): any
+			return {
+				project_root = st.project_root,
+				id_key = st.editor_target_id_key,
+			}
+		end,
+
+		view = function(st: BlockState, _cx: BlockCx): BlockView
+			local proj = st.projection or host_sync.compute_projection(st)
+			local ed_state = host_edit.build_ui_state(st, proj)
+			return board_view.build_standalone_editor(host_sync.ui(), proj.today, ed_state, {
+				target_id = st.editor_target_id_key,
+				has_scanned = st.has_scanned,
+			}) :: BlockView
+		end,
+
+		key = function(st: BlockState, k: Key, cx: BlockCx): boolean?
+			if st.active_modal ~= nil and st.active_modal.kind == "task_editor" then
+				local ed_handled = host_edit.handle_key(st, k, cx)
+				if ed_handled ~= nil then
+					return ed_handled
+				end
+				return false
+			end
+			if not k.ctrl and not k.meta and not k.alt and k.name == "escape" then
+				host_edit.close_editor(st, cx)
+				return true
+			end
+			return false
+		end,
+
+		event = function(st: BlockState, ev: UiEvent, cx: BlockCx)
+			if ev.ev == "focus" then
+				handle_native_focus_event(st, ev, cx)
+				return
+			end
+			if ev.ev == "edit" then
+				handle_native_edit_event(st, ev, cx)
+				return
+			end
+			if ev.ev == "undo" then
+				handle_native_undo_event(st, ev, cx)
+				return
+			end
+			if ev.ev == "change" then
+				handle_change_event(st, ev, cx)
+				return
+			end
+			if ev.ev == "toggle" then
+				handle_toggle_event(st, ev, cx)
+				return
+			end
+			if ev.ev ~= "action" then
+				return
+			end
+			local act = tostring(ev.act or "")
+			local val = if ev.value ~= nil then tostring(ev.value) else ""
+			if act == "close-modal" then
+				host_edit.close_editor(st, cx)
+				return
+			end
+			if host_edit.handle_action(st, act, val, cx) then
+				return
+			end
+			if CARD_WINDOW_OPS[act] and val ~= "" then
+				dispatch_card_window_op(st, cx, act, val)
 			end
 		end,
 	}

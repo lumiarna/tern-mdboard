@@ -501,7 +501,7 @@ function M.flush_dirty_text(st: BlockState, cx: BlockCx): boolean
 	return all_clean
 end
 
-function M.open_editor(st: BlockState, cx: BlockCx, id_key: string, focus_title: boolean?): boolean
+function M.open_editor(st: BlockState, cx: BlockCx, id_key: string): boolean
 	local norm_id = id_key:lower()
 	local proj = st.projection or host_sync.compute_projection(st)
 	local card = proj.cards_by_key[norm_id]
@@ -517,9 +517,6 @@ function M.open_editor(st: BlockState, cx: BlockCx, id_key: string, focus_title:
 	local cur = get_editor_modal(st)
 	if cur ~= nil then
 		if cur.id_key == norm_id then
-			if focus_title then
-				set_focus(st, cx, "editor-title-input", "layer.modal-task-editor.editor-title-input")
-			end
 			return true
 		end
 		M.flush_dirty_text(st, cx)
@@ -577,17 +574,16 @@ function M.open_editor(st: BlockState, cx: BlockCx, id_key: string, focus_title:
 		save_error = nil,
 	}
 
-	if focus_title then
-		set_focus(st, cx, "editor-title-input", "layer.modal-task-editor.editor-title-input")
-	else
-		set_focus(st, cx, nil, nil)
-	end
+	set_focus(st, cx, nil, nil)
 	return true
 end
 
 function M.close_editor(st: BlockState, cx: BlockCx?)
 	local modal = get_editor_modal(st)
 	if modal == nil then
+		if st.on_editor_closed ~= nil then
+			st.on_editor_closed(st)
+		end
 		return
 	end
 	if cx ~= nil then
@@ -605,6 +601,9 @@ function M.close_editor(st: BlockState, cx: BlockCx?)
 		set_focus(st, cx, nil, nil)
 	elseif cx ~= nil then
 		cx:frame({ { "focus", host_sync.json_null() } })
+	end
+	if st.on_editor_closed ~= nil then
+		st.on_editor_closed(st)
 	end
 end
 

@@ -1847,11 +1847,14 @@ test("plugin.toml 与 styles.css 的插件 ID / surface / 命令前缀选择器�
 	assert(css:find(expected_cmd_prefix, 1, true) ~= nil, "styles.css must contain " .. expected_cmd_prefix)
 	assert(css:find("plugin.board.", 1, true) == nil, "styles.css must not contain stale plugin.board. selectors")
 
+	local allowed_surfaces = {
+		["plugin." .. const.PLUGIN_ID .. "." .. const.BOARD_BLOCK_ID] = true,
+		["plugin." .. const.PLUGIN_ID .. "." .. const.EDITOR_BLOCK_ID] = true,
+	}
 	for found_surface in css:gmatch('data%-surface="(plugin%.[^"]+)"') do
-		equal(
-			found_surface,
-			"plugin." .. const.PLUGIN_ID .. "." .. const.BOARD_BLOCK_ID,
-			"every plugin data-surface selector in styles.css matches const.PLUGIN_ID/BOARD_BLOCK_ID"
+		assert(
+			allowed_surfaces[found_surface] == true,
+			"every plugin data-surface selector in styles.css matches a declared block: got " .. tostring(found_surface)
 		)
 	end
 	for found_prefix in css:gmatch('title%^="(plugin%.[^"]+)"') do

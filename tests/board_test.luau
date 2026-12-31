@@ -3337,4 +3337,75 @@ test("编辑抽屉标题使用自动折行 editor 节点并保持单行文本语
 	end)
 end)
 
+test("standalone editor block: opens card in main+dock, edits title, switches via target_pane, and exits on close", function()
+	local dir = "/tmp/tern-org-standalone-editor"
+	local note = "- [/] 会话侧就地编辑任务 🆔 A1\n- [ ] 另一张任务 🆔 A2\n"
+	with_host_env(dir, note, { 92 }, function(h)
+		local ed_def = board_host.create_editor_block()
+		local exited = 0
+		local cx: any = h.make_cx(92)
+		cx.exit = function()
+			exited += 1
+		end
+
+		local st = ed_def.init(cx, { h.dir, "a1" }, nil)
+		equal(st.standalone_editor, true, "standalone_editor flag is true")
+		equal(st.editor_target_id_key, "a1", "target id_key initialized from args[2]")
+		equal(ed_def.title(st), "编辑 A1 · 会话侧就地编辑任务", "title reflects card id and clean title")
+
+		local rendered = ed_def.view(st, { cols = 70, rows = 40 })
+		equal(rendered.layer, nil, "standalone editor renders without overlay layer")
+		assert(find_node(rendered.main, "editor-title-input") ~= nil, "title input rendered in main")
+		assert(find_node(rendered.dock, "editor-close-btn") ~= nil, "close button rendered in dock")
+
+		-- 默认不自动聚焦标题框（与看板抽屉一致），主动聚焦编辑后按回车保存
+		equal(st.focused_field, nil, "standalone editor does not auto-focus title on open")
+		ed_def.event(st, { ev = "focus", key = "editor-title-input" }, cx)
+		local ed = st.active_modal :: board_host_sync.TaskEditorModalState
+		ed_def.event(st, {
+			ev = "edit",
+			key = "editor-title-input",
+			from = 0,
+			to = text.utf16_len(ed.title_text),
+			text = "已就地更新标题",
+		}, cx)
+		ed_def.key(st, { name = "enter" }, cx)
+		equal(h.src_map["a1"].clean_title, "已就地更新标题", "standalone editor persists title edit")
+
+		-- 仅匹配 target_pane 的 open_editor 命令可切卡，其他 pane 的命令被忽略
+		local delivered_other = board_host.handle_message({
+			data = {
+				kind = const.BOARD_CMD_KIND,
+				pid = st.pid,
+				op = "open_editor",
+				id_key = "a2",
+				target_pane = 999,
+				cmd_id = "ed-other:1",
+			},
+		}, nil)
+		equal(delivered_other, false, "command targeting another pane is ignored")
+		equal(st.editor_target_id_key, "a1", "target remains a1")
+
+		local delivered_self = board_host.handle_message({
+			data = {
+				kind = const.BOARD_CMD_KIND,
+				pid = st.pid,
+				op = "open_editor",
+				id_key = "a2",
+				target_pane = 92,
+				cmd_id = "ed-self:2",
+			},
+		}, nil)
+		equal(delivered_self, true, "command targeting self pane switches card")
+		equal(st.editor_target_id_key, "a2", "target switched to a2")
+
+		-- 未聚焦输入框时，按 1 次 Esc 直接关闭并触发 cx:exit()
+		equal(st.focused_field, nil, "switching card keeps unfocused state")
+		ed_def.key(st, { name = "escape" }, cx)
+		equal(exited, 1, "single escape exits standalone editor block when no field is focused")
+
+		ed_def.unmount(st, cx)
+	end)
+end)
+
 return cases

@@ -170,6 +170,7 @@ export type AiUndoSnapshot = {
 
 export type SavedState = {
 	project_root: string?,
+	id_key: string?,
 	view: string?,
 	priority_slice: string?,
 	selected_id: string?,
@@ -359,6 +360,9 @@ export type BlockState = {
 	selection_cleared: boolean?,
 	last_synced_selection: string?,
 	active_modal: ActiveModalState?,
+	standalone_editor: boolean?,
+	editor_target_id_key: string?,
+	on_editor_closed: ((st: BlockState) -> ())?,
 	on_board_reloaded: ((st: BlockState) -> ())?,
 	ai: AiSessionState,
 	ai_scope: board_ai.AiScope,
@@ -541,6 +545,9 @@ function M.register_pane_pid_kv(pane_id: number, pid: string?)
 end
 
 function M.sync_pane_selection_kv(st: BlockState, force: boolean?)
+	if st.standalone_editor == true then
+		return
+	end
 	local sig = st.selected_id or "__none__"
 	if not force and st.last_synced_selection == sig then
 		return

@@ -75,6 +75,7 @@ board_host.set_ports({
 })
 
 tern.block.define(const.BOARD_BLOCK_ID, board_host.create_block())
+tern.block.define(const.EDITOR_BLOCK_ID, board_host.create_editor_block())
 
 if tern.on then
 	tern.on("process_exit", function(ev: any)

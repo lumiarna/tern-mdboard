@@ -35,7 +35,7 @@ end
 function board_bridge.push_board_cmd(
 	cx: WindowCx?,
 	pid: string,
-	cmd: { op: string, id_key: string }
+	cmd: { op: string, id_key: string, target_pane: number? }
 ): boolean
 	if pid == "" or cmd.op == "" or cmd.id_key == "" then
 		return false
@@ -48,6 +48,7 @@ function board_bridge.push_board_cmd(
 		pid = pid,
 		op = cmd.op,
 		id_key = cmd.id_key:lower(),
+		target_pane = cmd.target_pane,
 		cmd_id = board_cmd_instance_id .. ":" .. tostring(board_cmd_seq),
 		issued_wall_ms = wall_ms,
 	}
@@ -311,6 +312,90 @@ function board_bridge.open_board_in_tab(
 	initial_cmd: { op: string, id_key: string }?
 )
 	board_bridge.open_board_for_root(cx, proj.cfg.root, initial_cmd, proj.cfg.pid)
+end
+
+local function resolve_pane_tab(cx: WindowCx, pane_id: number?): number?
+	if type(pane_id) ~= "number" then
+		return nil
+	end
+	local ok_t, tid = pcall(function()
+		return cx.session:tab_of(pane_id)
+	end)
+	if ok_t and type(tid) == "number" then
+		return tid
+	end
+	return nil
+end
+
+local function find_existing_editor_pane_in_tab(
+	cx: WindowCx,
+	project_pid: string,
+	project_root: string,
+	target_tab: number?
+): number?
+	local ok_panes, panes = pcall(function()
+		return cx.session:panes()
+	end)
+	if not (ok_panes and type(panes) == "table") then
+		return nil
+	end
+	local pane_pids = cmd_ports.host().read_board_pane_pids()
+	for _, p in ipairs(panes) do
+		if
+			type(p) == "table"
+			and p.tab == target_tab
+			and status.is_project_editor_pane(p :: any, project_pid, project_root, pane_pids)
+		then
+			return p.pane
+		end
+	end
+	return nil
+end
+
+-- 在目标会话窗格右侧分屏打开独立任务编辑 Block（`mdboard.editor`），不跳转到看板标签页。
+-- 仅当目标 Tab 已存在同项目的编辑窗格时才复用聚焦并切换目标任务；跨项目或无法识别归属时直接新开。
+function board_bridge.open_editor_beside(
+	cx: WindowCx,
+	proj: state.ProjectState,
+	id_key: string,
+	target_pane: number?
+)
+	local norm_root = path_util.normalize(proj.cfg.root)
+	local norm_id = id_key:lower()
+	board_bridge.publish_agent_states(cx)
+
+	local anchor_pane = target_pane
+	local anchor_tab = resolve_pane_tab(cx, anchor_pane)
+	local valid_target_pane = if type(target_pane) == "number" and anchor_tab ~= nil then target_pane else nil
+	if anchor_tab == nil then
+		local ok_f, focused_id = pcall(function()
+			return cx.session:focused()
+		end)
+		if ok_f and type(focused_id) == "number" then
+			anchor_pane = focused_id
+			anchor_tab = resolve_pane_tab(cx, focused_id)
+		end
+	end
+
+	local existing = find_existing_editor_pane_in_tab(cx, proj.cfg.pid, norm_root, anchor_tab)
+	if existing ~= nil then
+		cx.layout:focus(existing)
+		board_bridge.push_board_cmd(cx, proj.cfg.pid, {
+			op = "open_editor",
+			id_key = norm_id,
+			target_pane = existing,
+		})
+		return
+	end
+
+	local opts: { [string]: any } = { ratio = 0.32 }
+	if valid_target_pane ~= nil then
+		opts.target = valid_target_pane
+	end
+	local opened = cx:new_block(const.EDITOR_BLOCK_KIND, { norm_root, norm_id }, "beside", opts)
+	if opened == nil then
+		cx:toast("error", "打开任务编辑器失败", "请运行 Reload plugins 并检查 tern plugin list。")
+	end
 end
 
 -- ============================================================================
