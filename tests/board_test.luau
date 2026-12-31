@@ -358,11 +358,14 @@ local function with_host_env(
 	local mutate_calls: { MutateCall } = {}
 	local batch_calls: { BatchCall } = {}
 	local delete_calls: { DeleteCall } = {}
+	local restore_calls: { { pid: string, id_key: string } } = {}
+	local deleted_tasks: { [string]: task_writeback.SourceTask } = {}
 	local merge_calls: { { pid: string, source_id_key: string, target_id_key: string } } = {}
 	local merge_override: ((string, string?, string, string) -> source_sync.MergeCardsResult)? = nil
 	local mutate_override: any = nil
 	local batch_override: any = nil
 	local delete_override: any = nil
+	local restore_override: ((string, string?, source_sync.DeletedCardSnapshot) -> source_sync.RestoreCardResult)? = nil
 
 	local function fire_listeners()
 		for l in pairs(listeners) do
@@ -498,9 +501,52 @@ local function with_host_env(
 			if not st then
 				return { ok = false, not_found = true, err = "not found" }
 			end
+			deleted_tasks[nk] = st
 			src_map[nk] = nil
 			rev += 1
-			return { ok = true, task_label = st.id or nk:upper(), card_title = st.clean_title }
+			return {
+				ok = true,
+				task_label = st.id or nk:upper(),
+				card_title = st.clean_title,
+				undo_snapshot = {
+					id_key = nk,
+					task_label = st.id or nk:upper(),
+					card_title = st.clean_title,
+					source_path = st.path,
+					block = {
+						id_key = nk,
+						line = st.line,
+						lines = { st.original_task_line },
+					},
+				},
+			}
+		end,
+		restore_deleted_card_direct = function(
+			req_pid: string,
+			req_root: string?,
+			snapshot: source_sync.DeletedCardSnapshot
+		): source_sync.RestoreCardResult
+			local nk = snapshot.id_key:lower()
+			table.insert(restore_calls, { pid = req_pid, id_key = nk })
+			if restore_override ~= nil then
+				return restore_override(req_pid, req_root, snapshot)
+			end
+			if src_map[nk] ~= nil then
+				return { ok = false, duplicate_blocked = true, err = "already exists" }
+			end
+			local prev = deleted_tasks[nk]
+			if prev == nil then
+				return { ok = false, err = "missing snapshot task" }
+			end
+			src_map[nk] = prev
+			deleted_tasks[nk] = nil
+			rev += 1
+			return {
+				ok = true,
+				task_label = snapshot.task_label,
+				card_title = snapshot.card_title,
+				restored_card = prev,
+			}
 		end,
 		merge_cards_direct = function(
 			req_pid: string,
@@ -609,6 +655,7 @@ local function with_host_env(
 			mutate_calls = mutate_calls,
 			batch_calls = batch_calls,
 			delete_calls = delete_calls,
+			restore_calls = restore_calls,
 			merge_calls = merge_calls,
 			make_cx = make_cx,
 			drain_timers = drain_timers,
@@ -646,6 +693,9 @@ local function with_host_env(
 			end,
 			set_delete_override = function(ov)
 				delete_override = ov
+			end,
+			set_restore_override = function(ov)
+				restore_override = ov
 			end,
 			set_merge_override = function(ov)
 				merge_override = ov
@@ -1074,14 +1124,13 @@ test("in-block task editor calls mutate_card_direct & delete_card_direct, passes
 			"CAS conflict warning toast emitted for notes"
 		)
 
-		-- 5e. 行内二次确认删除 -> 直调 delete_card_direct -> 关闭编辑层
-		h.def.event(st, { ev = "action", act = "editor-delete-request" }, cx)
-		equal(ed.delete_confirm, true, "inline delete confirm armed")
-		h.def.event(st, { ev = "action", act = "editor-delete-confirm" }, cx)
+		-- 5e. 编辑层点击删除直接删卡（无二次确认）-> 直调 delete_card_direct -> 关闭编辑层并入撤销栈
+		h.def.event(st, { ev = "action", act = "editor-delete" }, cx)
 		equal(#h.delete_calls, 1, "delete_card_direct called once")
 		equal(h.delete_calls[1].id_key, "a1", "deleted a1")
 		equal(h.src_map["a1"], nil, "a1 removed from src_map")
 		equal(st.active_modal, nil, "editor closed after deletion")
+		equal(board_host_sync.delete_undo_depth(st.pid), 1, "delete undo snapshot recorded from editor")
 
 		-- 5f. Window -> Host 定向命令 open_editor / select_card
 		local delivered = board_host.handle_message({
@@ -3421,6 +3470,118 @@ test("standalone editor block: opens card in main+dock, edits title, switches vi
 		equal(exited, 1, "single escape exits standalone editor block when no field is focused")
 
 		ed_def.unmount(st, cx)
+	end)
+end)
+
+test("board Delete/Backspace deletes selected card without confirmation and Ctrl+Z/undo restores LIFO", function()
+	local dir = "/tmp/tern-org-delete-undo"
+	local note = table.concat({
+		"- [ ] First task 🆔 A1",
+		"    first note",
+		"- [ ] Second task 🆔 A2",
+		"- [ ] Third task 🆔 A3",
+	}, "\n") .. "\n"
+
+	with_host_env(dir, note, { 71 }, function(h)
+		local cx = h.make_cx(71)
+		local st = h.def.init(cx, {}, { selected_id = "a1" })
+
+		-- 搜索聚焦时按 Delete/Backspace 不会误删卡片
+		h.def.key(st, { name = "/" }, cx)
+		equal(st.search_focused, true, "search focused")
+		h.def.key(st, { name = "delete" }, cx)
+		h.def.key(st, { name = "backspace" }, cx)
+		equal(#h.delete_calls, 0, "delete ignored while search input focused")
+		h.def.key(st, { name = "escape" }, cx)
+		equal(st.search_focused, false, "search blurred")
+
+		-- Delete 直接删除选中卡片 A1，并自动将选中移至下一张可见卡片 A2
+		local handled_del = h.def.key(st, { name = "delete" }, cx)
+		equal(handled_del, true, "delete key handled")
+		equal(#h.delete_calls, 1, "A1 deleted directly")
+		equal(h.delete_calls[1].id_key, "a1", "deleted A1")
+		equal(h.src_map["a1"], nil, "A1 removed from src_map")
+		equal(st.selected_id, "a2", "selection advances to next card A2")
+		equal(board_host_sync.delete_undo_depth(st.pid), 1, "undo stack has 1 entry")
+
+		-- Backspace 直接删除选中卡片 A2
+		local handled_bs = h.def.key(st, { name = "backspace" }, cx)
+		equal(handled_bs, true, "backspace key handled")
+		equal(#h.delete_calls, 2, "A2 deleted directly")
+		equal(h.delete_calls[2].id_key, "a2", "deleted A2")
+		equal(st.selected_id, "a3", "selection advances to A3")
+		equal(board_host_sync.delete_undo_depth(st.pid), 2, "undo stack has 2 entries")
+
+		-- Ctrl+Z 按 LIFO 恢复最近删除的 A2 并重新选中
+		local handled_undo1 = h.def.key(st, { name = "z", ctrl = true }, cx)
+		equal(handled_undo1, true, "Ctrl+Z handled")
+		equal(#h.restore_calls, 1, "restore_deleted_card_direct called once")
+		equal(h.restore_calls[1].id_key, "a2", "restored A2 first")
+		assert(h.src_map["a2"] ~= nil, "A2 back in src_map")
+		equal(st.selected_id, "a2", "restored A2 selected")
+		equal(board_host_sync.delete_undo_depth(st.pid), 1, "undo stack decremented to 1")
+
+		-- 原生 undo 事件（无文本输入框聚焦时）恢复更早删除的 A1
+		h.def.event(st, { ev = "undo", id = "main" }, cx)
+		equal(#h.restore_calls, 2, "native undo restored A1")
+		equal(h.restore_calls[2].id_key, "a1", "restored A1 second")
+		assert(h.src_map["a1"] ~= nil, "A1 back in src_map")
+		equal(st.selected_id, "a1", "restored A1 selected")
+		equal(board_host_sync.delete_undo_depth(st.pid), 0, "undo stack now empty")
+
+		-- 空栈按 Ctrl+Z 返回 false（不报错、不发 RPC）
+		local handled_empty = h.def.key(st, { name = "z", ctrl = true }, cx)
+		equal(handled_empty, false, "Ctrl+Z on empty undo stack returns false")
+		equal(#h.restore_calls, 2, "no extra restore call")
+
+		h.def.unmount(st, cx)
+	end)
+end)
+
+test("standalone editor direct delete exits pane and main board Ctrl+Z restores via shared project undo stack", function()
+	local dir = "/tmp/tern-org-standalone-delete-undo"
+	local note = "- [ ] Standalone target 🆔 A1\n- [ ] Sibling task 🆔 A2\n"
+	with_host_env(dir, note, { 81, 82 }, function(h)
+		local board_cx = h.make_cx(81)
+		local board_st = h.def.init(board_cx, {}, { selected_id = "a2" })
+
+		local ed_def = board_host.create_editor_block()
+		local ed_exited = 0
+		local ed_cx: any = h.make_cx(82)
+		ed_cx.exit = function()
+			ed_exited += 1
+		end
+		local ed_st = ed_def.init(ed_cx, { h.dir, "a1" }, nil)
+
+		-- 独立编辑 Pane 点击删除：直删 A1 -> 写入项目级撤销栈 -> 关闭并退出独立 Pane
+		ed_def.event(ed_st, { ev = "action", act = "editor-delete" }, ed_cx)
+		equal(#h.delete_calls, 1, "standalone editor deleted A1")
+		equal(h.src_map["a1"], nil, "A1 removed from src_map")
+		equal(ed_exited, 1, "standalone editor exited after delete")
+		equal(board_host_sync.delete_undo_depth(board_st.pid), 1, "undo snapshot persisted in project-scoped stack")
+
+		-- 撤销失败时必须保留栈顶，修复冲突后可再次按 Ctrl+Z 重试恢复
+		h.set_restore_override(function()
+			return { ok = false, err = "源笔记已被外部修改，原位置锚点丢失，无法安全恢复 A1。" }
+		end)
+		local failed_undo = h.def.key(board_st, { name = "z", ctrl = true }, board_cx)
+		equal(failed_undo, true, "Ctrl+Z handled even when restore fails")
+		equal(#h.restore_calls, 1, "restore attempted once")
+		equal(h.src_map["a1"], nil, "A1 still absent after failed restore")
+		equal(board_host_sync.delete_undo_depth(board_st.pid), 1, "snapshot retained on stack top after failure")
+
+		-- 冲突解除后再次按 Ctrl+Z：可成功恢复刚才在独立编辑 Pane 删除的 A1
+		h.set_restore_override(nil)
+		local undone = h.def.key(board_st, { name = "z", ctrl = true }, board_cx)
+		equal(undone, true, "main board Ctrl+Z retry handled")
+		equal(#h.restore_calls, 2, "restore_deleted_card_direct retried")
+		equal(h.restore_calls[2].id_key, "a1", "restored A1 deleted from standalone editor")
+		assert(h.src_map["a1"] ~= nil, "A1 back in src_map")
+		equal(board_st.selected_id, "a1", "main board selects restored A1")
+		equal(board_host_sync.delete_undo_depth(board_st.pid), 0, "project undo stack drained after success")
+
+		ed_def.unmount(ed_st, ed_cx)
+		h.def.unmount(board_st, board_cx)
 	end)
 end)
 

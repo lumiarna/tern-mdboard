@@ -211,12 +211,30 @@ export type CreateCardSpec = {
 	worktree_branch_add: string?,
 }
 
+export type DeletedCardSnapshot = {
+	id_key: string,
+	task_label: string,
+	card_title: string,
+	source_path: string,
+	block: task_writeback.RemovedTaskBlock,
+}
+
 export type DeleteCardResult = {
 	ok: boolean,
 	not_found: boolean?,
 	duplicate_blocked: boolean?,
 	task_label: string?,
 	card_title: string?,
+	undo_snapshot: DeletedCardSnapshot?,
+	err: string?,
+}
+
+export type RestoreCardResult = {
+	ok: boolean,
+	duplicate_blocked: boolean?,
+	task_label: string?,
+	card_title: string?,
+	restored_card: task_writeback.SourceTask?,
 	err: string?,
 }
 
@@ -1308,8 +1326,8 @@ function source_sync.delete_card(
 		return { ok = false, task_label = task_label, err = "无法读取源笔记 " .. cur.path .. ": " .. tostring(r_err) }
 	end
 
-	local updated, rem_err = task_writeback.remove_task_by_id(content, nk)
-	if updated == nil then
+	local updated, removed_block, rem_err = task_writeback.remove_task_by_id_with_snapshot(content, nk)
+	if updated == nil or removed_block == nil then
 		if type(rem_err) == "string" and rem_err:find("duplicate task ID", 1, true) ~= nil then
 			proj.duplicate_keys[nk] = true
 			proj.has_sync_conflicts = true
@@ -1344,6 +1362,87 @@ function source_sync.delete_card(
 		not_found = false,
 		task_label = task_label,
 		card_title = card_title,
+		undo_snapshot = {
+			id_key = nk,
+			task_label = task_label,
+			card_title = card_title,
+			source_path = cur.path,
+			block = removed_block,
+		},
+	}
+end
+
+-- 将刚删除的任务卡按撤销快照写回原源笔记，并立即刷新内存投影
+function source_sync.restore_deleted_card(
+	proj: state.ProjectState,
+	snapshot: DeletedCardSnapshot,
+	cx: WindowCx?,
+	custom_cb: SourceSyncCallbacks?
+): RestoreCardResult
+	local nk = (snapshot.id_key or ""):lower()
+	local task_label = if snapshot.task_label ~= nil and snapshot.task_label ~= ""
+		then snapshot.task_label
+		else nk:upper()
+	local card_title = snapshot.card_title or ""
+	if nk == "" or snapshot.source_path == "" or snapshot.block == nil then
+		return { ok = false, task_label = task_label, card_title = card_title, err = "无效的删除撤销快照。" }
+	end
+
+	if proj.duplicate_keys[nk] == true or proj.src_map[nk] ~= nil then
+		return {
+			ok = false,
+			duplicate_blocked = true,
+			task_label = task_label,
+			card_title = card_title,
+			err = string.format("任务 %s 已存在或存在重复冲突，无法撤销删除。", task_label),
+		}
+	end
+
+	local cb = custom_cb or source_sync.make_default_callbacks(proj, cx)
+	local content, r_err = cb.read_file(snapshot.source_path)
+	if not content then
+		return {
+			ok = false,
+			task_label = task_label,
+			card_title = card_title,
+			err = "无法读取源笔记 " .. snapshot.source_path .. ": " .. tostring(r_err),
+		}
+	end
+
+	local updated, res_err = task_writeback.restore_task_block(content, snapshot.block)
+	if updated == nil then
+		local dup = type(res_err) == "string" and res_err:find("already exists", 1, true) ~= nil
+		local anchor_lost = type(res_err) == "string" and res_err:find("modified concurrently", 1, true) ~= nil
+		return {
+			ok = false,
+			duplicate_blocked = dup,
+			task_label = task_label,
+			card_title = card_title,
+			err = if dup
+				then string.format("源笔记已存在 %s，无法撤销删除。", task_label)
+				elseif anchor_lost
+					then string.format("源笔记已被外部修改，原位置锚点丢失，无法安全恢复 %s。", task_label)
+				else ("恢复任务失败: " .. tostring(res_err)),
+		}
+	end
+
+	state.bump_epoch(proj)
+	local ok_w, w_err = cb.write_file(snapshot.source_path, updated)
+	if not ok_w then
+		return {
+			ok = false,
+			task_label = task_label,
+			card_title = card_title,
+			err = "写入源笔记失败 " .. snapshot.source_path .. ": " .. tostring(w_err),
+		}
+	end
+
+	refresh_file_in_src_map(proj, snapshot.source_path, updated, cx, cb.default_tag_key, cb.exclude_tag_keys)
+	return {
+		ok = true,
+		task_label = task_label,
+		card_title = card_title,
+		restored_card = proj.src_map[nk],
 	}
 end
 

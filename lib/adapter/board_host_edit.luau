@@ -568,7 +568,6 @@ function M.open_editor(st: BlockState, cx: BlockCx, id_key: string): boolean
 		auto_start_time_dirty = false,
 		auto_start_time_error = nil,
 		available_tags = host_sync.collect_available_tags(st),
-		delete_confirm = false,
 		deleting = false,
 		save_status = "idle",
 		save_error = nil,
@@ -887,16 +886,12 @@ function M.handle_key(st: BlockState, k: Key, cx: BlockCx): boolean?
 			modal.recurrence_open = false
 			return true
 		end
-		if modal.delete_confirm then
-			modal.delete_confirm = false
-			return true
-		end
 		M.close_editor(st, cx)
 		return true
 	end
 
-	-- 日历/下拉展开或删除确认中消费上下方向键，防止误切卡；其余情况下交还 board_host 做非模态切卡
-	if (modal.due_open or modal.scheduled_open or modal.start_open or modal.recurrence_open or modal.delete_confirm) and (k.name == "up" or k.name == "down" or k.name == "enter") then
+	-- 日历/下拉展开时消费上下方向键，防止误切卡；其余情况下交还 board_host 做非模态切卡
+	if (modal.due_open or modal.scheduled_open or modal.start_open or modal.recurrence_open) and (k.name == "up" or k.name == "down" or k.name == "enter") then
 		return true
 	end
 	return nil
@@ -1312,49 +1307,125 @@ function M.handle_action(st: BlockState, act: string, val: string, cx: BlockCx):
 	elseif act == "editor-retry-save" then
 		M.flush_dirty_text(st, cx)
 		return true
-	elseif act == "editor-delete-request" then
-		modal.delete_confirm = true
-		return true
-	elseif act == "editor-delete-cancel" then
-		modal.delete_confirm = false
-		return true
-	elseif act == "editor-delete-confirm" then
+	elseif act == "editor-delete" then
 		if modal.deleting then
 			return true
 		end
 		modal.deleting = true
 		modal.save_status = "saving"
 		modal.save_error = nil
-		local del_res = host_sync.delete_card_direct(st, id_key)
-		local cur = get_editor_modal(st)
-		if del_res.ok then
-			if cur ~= nil and cur.id_key == id_key then
-				cur.title_dirty = false
-				cur.notes_dirty = false
-				M.close_editor(st, cx)
+		M.delete_card(st, cx, id_key, true)
+		return true
+	end
+
+	return false
+end
+
+local function compute_next_selected_after_delete(st: BlockState, id_key: string): string?
+	local proj = st.projection or host_sync.compute_projection(st)
+	local ids = host_sync.collect_visible_card_ids(st.view, proj)
+	local idx = table.find(ids, id_key)
+	if idx == nil then
+		return st.selected_id
+	end
+	if ids[idx + 1] ~= nil then
+		return ids[idx + 1]
+	end
+	if idx > 1 then
+		return ids[idx - 1]
+	end
+	return nil
+end
+
+-- 直接删除任务卡（无二次确认）并将可恢复快照压入项目级共享撤销栈，供主看板 Ctrl+Z / Cmd+Z 撤销。
+function M.delete_card(st: BlockState, cx: BlockCx, id_key: string, from_editor: boolean?): boolean
+	local next_selected = if st.selected_id == id_key then compute_next_selected_after_delete(st, id_key) else st.selected_id
+	local del_res = host_sync.delete_card_direct(st, id_key)
+	local cur = get_editor_modal(st)
+	if del_res.ok then
+		if not del_res.not_found and del_res.undo_snapshot ~= nil then
+			host_sync.push_delete_undo(st.pid, del_res.undo_snapshot)
+		end
+		if cur ~= nil and cur.id_key == id_key then
+			cur.title_dirty = false
+			cur.notes_dirty = false
+			M.close_editor(st, cx)
+		end
+		if not st.stopped then
+			if st.selected_id == id_key then
+				st.selected_id = next_selected
+				st.selection_cleared = next_selected == nil
+				host_sync.sync_pane_selection_kv(st, false)
 			end
 			host_sync.reload_from_memory(st, true)
-			host_sync.sync_peers_after_board_change(st)
-			if not del_res.not_found then
-				host_sync.send_toast(
-					st,
-					cx,
-					"success",
-					"已删除任务: " .. tostring(del_res.task_label or id_key:upper()),
-					del_res.card_title or ""
-				)
+		end
+		host_sync.sync_peers_after_board_change(st)
+		if not del_res.not_found then
+			local detail = del_res.card_title or ""
+			if del_res.undo_snapshot ~= nil then
+				detail = if detail ~= "" then (detail .. "（Ctrl+Z 撤销）") else "按 Ctrl+Z 撤销"
 			end
-		elseif cur ~= nil and cur.id_key == id_key then
-			cur.deleting = false
-			cur.delete_confirm = false
-			cur.save_status = "error"
-			cur.save_error = del_res.err or "删除失败"
+			host_sync.send_toast(
+				st,
+				cx,
+				"success",
+				"已删除任务: " .. tostring(del_res.task_label or id_key:upper()),
+				detail
+			)
 		end
 		cx:render()
 		return true
 	end
 
+	if from_editor and cur ~= nil and cur.id_key == id_key then
+		cur.deleting = false
+		cur.save_status = "error"
+		cur.save_error = del_res.err or "删除失败"
+	else
+		host_sync.send_toast(
+			st,
+			cx,
+			"error",
+			"删除任务失败: " .. tostring(del_res.task_label or id_key:upper()),
+			del_res.err or "删除失败"
+		)
+	end
+	cx:render()
 	return false
+end
+
+-- 读取同项目最近一次删卡快照并恢复回源笔记与看板投影；仅在恢复成功时出栈，失败时保留栈顶以便修复冲突后重试。
+function M.undo_last_delete(st: BlockState, cx: BlockCx): boolean
+	local snap = host_sync.peek_delete_undo(st.pid)
+	if snap == nil then
+		return false
+	end
+	local res = host_sync.restore_deleted_card_direct(st, snap)
+	if res.ok then
+		host_sync.pop_delete_undo(st.pid)
+		st.selected_id = snap.id_key
+		st.selection_cleared = false
+		host_sync.sync_pane_selection_kv(st, false)
+		host_sync.reload_from_memory(st, true)
+		host_sync.sync_peers_after_board_change(st)
+		host_sync.send_toast(
+			st,
+			cx,
+			"success",
+			"已恢复任务: " .. tostring(res.task_label or snap.task_label or snap.id_key:upper()),
+			res.card_title or snap.card_title or ""
+		)
+	else
+		host_sync.send_toast(
+			st,
+			cx,
+			"error",
+			"撤销删除失败: " .. tostring(res.task_label or snap.task_label or snap.id_key:upper()),
+			res.err or "恢复失败"
+		)
+	end
+	cx:render()
+	return true
 end
 
 function M.build_ui_state(
@@ -1407,7 +1478,6 @@ function M.build_ui_state(
 		session_links = card.session_links,
 		session_states = card.session_states,
 		starting_session = host_sync.is_starting_session(st, modal.id_key),
-		delete_confirm = modal.delete_confirm,
 		deleting = modal.deleting,
 		save_status = modal.save_status,
 		save_error = modal.save_error,

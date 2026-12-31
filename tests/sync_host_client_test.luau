@@ -460,15 +460,36 @@ test("In-VM direct ports: snapshot, subscribe_tasks, mutate/batch/delete_card_di
 			assert_eq(snap_after_batch.src_map["a1"].priority, "1", "A1 priority updated")
 			assert_eq(snap_after_batch.src_map["a2"].priority, "4", "A2 priority updated")
 
-			-- 直调删除 A2
+			-- 直调删除 A2 并验证无损撤销恢复（Ctrl+Z 后端路径）
+			local before_del_content = env.files["/mock/proj/notes/Tasks.md"] or ""
 			local del = sync_host.delete_card_direct(pid, env.root, "a2")
 			assert_eq(del.ok, true, "delete_card_direct ok: " .. tostring(del.err))
+			assert(del.undo_snapshot ~= nil, "delete_card_direct returns undo_snapshot")
 			local snap_after_del = sync_host.get_project_tasks_snapshot(pid, env.root)
 			assert_eq(snap_after_del.src_map["a2"], nil, "A2 removed from memory snapshot")
 			assert(
 				(env.files["/mock/proj/notes/Tasks.md"] or ""):find("🆔 A2", 1, true) == nil,
 				"A2 removed from source note"
 			)
+
+			local restored = sync_host.restore_deleted_card_direct(pid, env.root, del.undo_snapshot :: any)
+			assert_eq(restored.ok, true, "restore_deleted_card_direct ok: " .. tostring(restored.err))
+			assert_eq(
+				env.files["/mock/proj/notes/Tasks.md"],
+				before_del_content,
+				"source note restored losslessly to original position"
+			)
+			local snap_after_restore = sync_host.get_project_tasks_snapshot(pid, env.root)
+			assert(snap_after_restore.src_map["a2"] ~= nil, "A2 restored to memory snapshot")
+
+			-- 重复撤销同一快照必须被重复 ID 守卫拦截
+			local dup_restore = sync_host.restore_deleted_card_direct(pid, env.root, del.undo_snapshot :: any)
+			assert_eq(dup_restore.ok, false, "duplicate restore rejected")
+			assert_eq(dup_restore.duplicate_blocked, true, "duplicate_blocked set on duplicate restore")
+
+			-- 再次删除 A2 以保持后续断言状态一致
+			local del2 = sync_host.delete_card_direct(pid, env.root, "a2")
+			assert_eq(del2.ok, true, "second delete_card_direct ok")
 
 			-- 外部写入新任务后通过 trigger_scan_direct 触发扫描刷新
 			env.files["/mock/proj/notes/Tasks.md"] = (env.files["/mock/proj/notes/Tasks.md"] or "")

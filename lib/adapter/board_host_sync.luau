@@ -90,6 +90,11 @@ export type HostInfraPorts = {
 		updates: { source_sync.BatchCardMutation }
 	) -> DirectBatchMutateResult)?,
 	delete_card_direct: ((pid: string, root: string?, id_key: string) -> source_sync.DeleteCardResult)?,
+	restore_deleted_card_direct: ((
+		pid: string,
+		root: string?,
+		snapshot: source_sync.DeletedCardSnapshot
+	) -> source_sync.RestoreCardResult)?,
 	merge_cards_direct: ((
 		pid: string,
 		root: string?,
@@ -114,12 +119,16 @@ export type HostInfraPorts = {
 
 local infra_ports: HostInfraPorts? = nil
 local subscribed_tasks_listener: ((pid: string) -> ())? = nil
+-- 同 Host VM 内按项目 pid 共享的删卡撤销栈（主看板与独立编辑 Pane 共用）。
+local DELETE_UNDO_LIMIT = 50
+local delete_undo_by_pid: { [string]: { source_sync.DeletedCardSnapshot } } = {}
 
 function M.set_ports(ports: HostInfraPorts?)
 	if infra_ports ~= nil and infra_ports.unsubscribe_tasks ~= nil and subscribed_tasks_listener ~= nil then
 		pcall(infra_ports.unsubscribe_tasks, subscribed_tasks_listener)
 		subscribed_tasks_listener = nil
 	end
+	table.clear(delete_undo_by_pid)
 	infra_ports = ports
 	if ports ~= nil and ports.subscribe_tasks ~= nil then
 		local listener = function(pid: string)
@@ -252,7 +261,6 @@ export type TaskEditorModalState = {
 	auto_start_time_dirty: boolean,
 	auto_start_time_error: string?,
 	available_tags: { string },
-	delete_confirm: boolean,
 	deleting: boolean,
 	save_status: EditorSaveStatus,
 	save_error: string?,
@@ -876,6 +884,58 @@ function M.delete_card_direct(st: BlockState, id_key: string): source_sync.Delet
 		return { ok = false, err = "sync_host direct delete port not configured" }
 	end
 	return fn(st.pid, st.project_root, id_key)
+end
+
+-- 同 VM 直接调用 `sync_host` 按撤销快照恢复刚删除的外部源任务
+function M.restore_deleted_card_direct(
+	st: BlockState,
+	snapshot: source_sync.DeletedCardSnapshot
+): source_sync.RestoreCardResult
+	local fn = M.get_ports().restore_deleted_card_direct
+	if fn == nil then
+		return { ok = false, err = "sync_host direct restore port not configured" }
+	end
+	return fn(st.pid, st.project_root, snapshot)
+end
+
+function M.push_delete_undo(pid: string, snapshot: source_sync.DeletedCardSnapshot)
+	if pid == "" then
+		return
+	end
+	local stack = delete_undo_by_pid[pid]
+	if stack == nil then
+		stack = {}
+		delete_undo_by_pid[pid] = stack
+	end
+	table.insert(stack, snapshot)
+	if #stack > DELETE_UNDO_LIMIT then
+		table.remove(stack, 1)
+	end
+end
+
+function M.peek_delete_undo(pid: string): source_sync.DeletedCardSnapshot?
+	local stack = delete_undo_by_pid[pid]
+	if stack == nil or #stack == 0 then
+		return nil
+	end
+	return stack[#stack]
+end
+
+function M.pop_delete_undo(pid: string): source_sync.DeletedCardSnapshot?
+	local stack = delete_undo_by_pid[pid]
+	if stack == nil or #stack == 0 then
+		return nil
+	end
+	local snap = table.remove(stack)
+	if #stack == 0 then
+		delete_undo_by_pid[pid] = nil
+	end
+	return snap
+end
+
+function M.delete_undo_depth(pid: string): number
+	local stack = delete_undo_by_pid[pid]
+	return if stack ~= nil then #stack else 0
 end
 
 -- 同 VM 直接调用 `sync_host` 合并外部源任务（A 并入 B，A 删除）

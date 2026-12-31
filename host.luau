@@ -67,6 +67,7 @@ board_host.set_ports({
 	mutate_card_direct = sync_host.mutate_card_direct,
 	batch_mutate_cards_direct = sync_host.batch_mutate_cards_direct,
 	delete_card_direct = sync_host.delete_card_direct,
+	restore_deleted_card_direct = sync_host.restore_deleted_card_direct,
 	merge_cards_direct = sync_host.merge_cards_direct,
 
 	trigger_scan_direct = sync_host.trigger_scan_direct,

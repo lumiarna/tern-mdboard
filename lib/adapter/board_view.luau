@@ -55,7 +55,6 @@ export type TaskEditorUiState = {
 	session_links: { task_body.SessionLink },
 	session_states: { [string]: string }?,
 	starting_session: boolean?,
-	delete_confirm: boolean?,
 	deleting: boolean?,
 	save_status: string?,
 	save_error: string?,
@@ -1832,80 +1831,51 @@ local function build_task_editor_parts(
 		actions = { click = "close-modal" },
 	})
 
-	-- 底栏：正常态为「删除任务 + 保存状态 + 关闭」，点击删除后原地切换为行内确认条（不叠第二层 overlay）
+	-- 底栏：「删除任务 + 保存状态 + 关闭」（删除直接执行，支持看板 Ctrl+Z 撤销）
 	local foot_rows: { any } = {}
-	if ed.delete_confirm == true then
-		table.insert(
-			foot_rows,
-			with_props(
-				ui.row({
-					ui.button("永久删除", {
-						key = "editor-delete-confirm",
-						icon = "trash",
-						size = "sm",
-						variant = "danger",
-						busy = ed.deleting == true,
-						actions = { click = "editor-delete-confirm" },
-					}),
-					with_props(
-						ui.text({ ui.span("永久删除 " .. ed.card_id .. "？", "strong error") }),
-						{ key = "editor-delete-prompt", role = "board.ed-foot-grow" }
-					),
-					ui.button("取消", {
-						key = "editor-delete-cancel",
-						size = "sm",
-						variant = "quiet",
-						disabled = ed.deleting == true,
-						actions = { click = "editor-delete-cancel" },
-					}),
-				}),
-				{ key = "editor-foot-row", role = "board.ed-foot" }
-			)
-		)
-	else
-		local status_text: string? = nil
-		local status_style = "muted"
-		if ed.save_status == "saving" then
-			status_text = "保存中…"
-		elseif ed.save_status == "error" then
-			status_text = "保存失败"
-			status_style = "strong error"
-		elseif ed.title_dirty or ed.notes_dirty then
-			status_text = "待保存…"
-		elseif ed.save_status == "saved" then
-			status_text = "已保存"
-		end
-		local foot_items: { any } = {
-			ui.button("删除任务", {
-				key = "editor-delete-btn",
-				icon = "trash",
-				size = "sm",
-				variant = "danger",
-				role = "board.ed-foot-danger",
-				actions = { click = "editor-delete-request" },
-			}),
-		}
-		if status_text ~= nil then
-			table.insert(
-				foot_items,
-				with_props(ui.text({ ui.span(status_text, status_style) }), {
-					key = "editor-save-status",
-					role = "board.ed-save-status",
-				})
-			)
-		end
+	local status_text: string? = nil
+	local status_style = "muted"
+	if ed.save_status == "saving" then
+		status_text = "保存中…"
+	elseif ed.save_status == "error" then
+		status_text = "保存失败"
+		status_style = "strong error"
+	elseif ed.title_dirty or ed.notes_dirty then
+		status_text = "待保存…"
+	elseif ed.save_status == "saved" then
+		status_text = "已保存"
+	end
+	local foot_items: { any } = {
+		ui.button("删除任务", {
+			key = "editor-delete-btn",
+			icon = "trash",
+			size = "sm",
+			variant = "danger",
+			busy = ed.deleting == true,
+			role = "board.ed-foot-danger",
+			actions = { click = "editor-delete" },
+		}),
+	}
+	if status_text ~= nil then
 		table.insert(
 			foot_items,
-			ui.button("关闭", {
-				key = "editor-close-btn",
-				size = "sm",
-				variant = "quiet",
-				keys = { "esc" },
-				actions = { click = "close-modal" },
+			with_props(ui.text({ ui.span(status_text, status_style) }), {
+				key = "editor-save-status",
+				role = "board.ed-save-status",
 			})
 		)
-		table.insert(foot_rows, with_props(ui.row(foot_items), { key = "editor-foot-row", role = "board.ed-foot" }))
 	end
+	table.insert(
+		foot_items,
+		ui.button("关闭", {
+			key = "editor-close-btn",
+			size = "sm",
+			variant = "quiet",
+			keys = { "esc" },
+			actions = { click = "close-modal" },
+		})
+	)
+	table.insert(foot_rows, with_props(ui.row(foot_items), { key = "editor-foot-row", role = "board.ed-foot" }))
 	if ed.save_status == "error" and type(ed.save_error) == "string" and text.trim(ed.save_error) ~= "" then
 		local err_row: { any } = {
 			with_props(

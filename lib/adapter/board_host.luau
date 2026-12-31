@@ -274,6 +274,10 @@ local function handle_native_undo_event(st: BlockState, ev: UiEvent, cx: BlockCx
 	local binding = resolve_input_binding(st, cx, leaf)
 	if binding ~= nil then
 		host_edit.apply_native_undo_to_binding(binding)
+		return
+	end
+	if st.active_modal == nil and not st.search_focused then
+		host_edit.undo_last_delete(st, cx)
 	end
 end
 
@@ -916,6 +920,9 @@ function M.create_block(): BlockDef<BlockState>
 				focus_search_input(st, cx)
 				return true
 			end
+			if (k.meta or k.ctrl) and not k.alt and not k.shift and (k.name == "z" or k.name == "Z") then
+				return host_edit.undo_last_delete(st, cx)
+			end
 			if k.ctrl or k.meta or k.alt then
 				return false
 			end
@@ -946,6 +953,14 @@ function M.create_block(): BlockDef<BlockState>
 				local proj = st.projection or host_sync.compute_projection(st)
 				if st.selected_id ~= nil and proj.cards_by_key[st.selected_id] ~= nil then
 					host_edit.open_editor(st, cx, st.selected_id)
+					return true
+				end
+				return false
+			end
+			if k.name == "delete" or k.name == "backspace" then
+				local proj = st.projection or host_sync.compute_projection(st)
+				if st.selected_id ~= nil and proj.cards_by_key[st.selected_id] ~= nil then
+					host_edit.delete_card(st, cx, st.selected_id, false)
 					return true
 				end
 				return false
@@ -1107,6 +1122,9 @@ function M.create_editor_block(): BlockDef<BlockState>
 					end
 				end,
 				on_board_reloaded = function(s: BlockState)
+					if s.stopped then
+						return
+					end
 					if s.active_modal ~= nil and s.active_modal.kind == "task_editor" then
 						host_edit.sync_from_board(s)
 					elseif type(s.editor_target_id_key) == "string" and s.editor_target_id_key ~= "" then

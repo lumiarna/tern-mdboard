@@ -63,6 +63,14 @@ export type SourceTaskReplacement = {
 	body: string,
 }
 
+export type RemovedTaskBlock = {
+	id_key: string,
+	line: number,
+	lines: { string },
+	prev_line: string?,
+	next_line: string?,
+}
+
 export type IdAssignment = {
 	line: number,
 	expected_line: string,
@@ -912,10 +920,138 @@ function task_writeback.replace_tasks_by_ids(
 end
 
 
+-- 按 `id_key` 删除单条源任务并返回可无损撤销恢复的快照（保留原行号、原行数组与相邻锚点行）。
+function task_writeback.remove_task_by_id_with_snapshot(
+	content: string,
+	id_key: string
+): (string?, RemovedTaskBlock?, string?)
+	local sf = task_writeback.split_file(content)
+	local task, find_err = find_task_in_split_file_by_id(sf, id_key)
+	if find_err == "duplicate_in_file" then
+		return nil, nil, "duplicate task ID '" .. id_key .. "' in source file"
+	end
+	if not task then
+		return nil, nil, "task with id_key '" .. id_key .. "' not found in source file"
+	end
+	local removed_lines: { string } = {}
+	for i = task.line, task.end_line do
+		table.insert(removed_lines, sf.lines[i])
+	end
+	local snapshot: RemovedTaskBlock = {
+		id_key = id_key:lower(),
+		line = task.line,
+		lines = removed_lines,
+		prev_line = if task.line > 1 then sf.lines[task.line - 1] else nil,
+		next_line = if task.end_line < #sf.lines then sf.lines[task.end_line + 1] else nil,
+	}
+	task_writeback.splice_lines_and_eols(sf, task.line, task.end_line, {})
+	return task_writeback.join_file(sf), snapshot, nil
+end
+
 function task_writeback.remove_task_by_id(content: string, id_key: string): (string?, string?)
-	return mutate_task_by_id(content, id_key, function(_task: SourceTask): { string }
-		return {}
-	end)
+	local updated, _, err = task_writeback.remove_task_by_id_with_snapshot(content, id_key)
+	return updated, err
+end
+
+-- 将 `remove_task_by_id_with_snapshot` 捕获的任务块无损恢复回源笔记（防重复 ID + 锚点定位 + 防切入缩进正文）。
+function task_writeback.restore_task_block(
+	content: string,
+	block: RemovedTaskBlock
+): (string?, string?)
+	local nk = (block.id_key or ""):lower()
+	if nk == "" or type(block.lines) ~= "table" or #block.lines == 0 then
+		return nil, "invalid removed task snapshot"
+	end
+
+	local sf = task_writeback.split_file(content)
+	local existing, find_err = find_task_in_split_file_by_id(sf, nk)
+	if existing ~= nil or find_err == "duplicate_in_file" then
+		return nil, "task ID '" .. nk .. "' already exists in source file"
+	end
+
+	-- 空文件仅当原任务本身无前后邻接行（原为文件唯一内容）时才允许直接写回
+	local is_empty_file = #sf.lines == 1 and sf.lines[1] == "" and (sf.eols[1] == nil or sf.eols[1] == "")
+	if is_empty_file then
+		if block.prev_line ~= nil or block.next_line ~= nil then
+			return nil, "source file modified concurrently; restore anchor not found"
+		end
+		sf.lines = {}
+		sf.eols = {}
+		for _, line in ipairs(block.lines) do
+			table.insert(sf.lines, line)
+			table.insert(sf.eols, sf.default_eol)
+		end
+		return task_writeback.join_file(sf), nil
+	end
+
+	-- 原为文件唯一内容但文件如今已有外部新增内容，拒绝盲插
+	if block.prev_line == nil and block.next_line == nil then
+		return nil, "source file modified concurrently; restore anchor not found"
+	end
+
+	local n = #sf.lines
+	local clamped = math.max(1, math.min(n + 1, block.line))
+	local prev_ok = (block.prev_line == nil and clamped == 1)
+		or (block.prev_line ~= nil and clamped > 1 and sf.lines[clamped - 1] == block.prev_line)
+	local next_ok = (block.next_line == nil and clamped == n + 1)
+		or (block.next_line ~= nil and clamped <= n and sf.lines[clamped] == block.next_line)
+
+	local insert_at: number? = nil
+	if prev_ok and next_ok then
+		insert_at = clamped
+	elseif block.prev_line ~= nil and block.next_line ~= nil then
+		local match_pos: number? = nil
+		local match_count = 0
+		for pos = 2, n do
+			if sf.lines[pos - 1] == block.prev_line and sf.lines[pos] == block.next_line then
+				match_pos = pos
+				match_count += 1
+				if match_count > 1 then
+					break
+				end
+			end
+		end
+		if match_count == 1 then
+			insert_at = match_pos
+		end
+	elseif block.prev_line == nil and block.next_line ~= nil then
+		local match_pos: number? = nil
+		local match_count = 0
+		for pos = 1, n do
+			if sf.lines[pos] == block.next_line then
+				match_pos = pos
+				match_count += 1
+				if match_count > 1 then
+					break
+				end
+			end
+		end
+		if match_count == 1 then
+			insert_at = match_pos
+		end
+	elseif block.prev_line ~= nil and block.next_line == nil then
+		local match_pos: number? = nil
+		local match_count = 0
+		for pos = 1, n do
+			if sf.lines[pos] == block.prev_line then
+				match_pos = pos + 1
+				match_count += 1
+				if match_count > 1 then
+					break
+				end
+			end
+		end
+		if match_count == 1 then
+			insert_at = match_pos
+		end
+	end
+
+	if insert_at == nil then
+		return nil, "source file modified concurrently; restore anchor not found"
+	end
+
+	task_writeback.splice_lines_and_eols(sf, insert_at :: number, (insert_at :: number) - 1, block.lines)
+	return task_writeback.join_file(sf), nil
 end
 
 -- 单趟 O(N) 在同一文件内同时替换 `target_id_key` 并移除 `source_id_key`（SM02 重复 ID 双检；任一缺失或重复则不改动返回 nil）。

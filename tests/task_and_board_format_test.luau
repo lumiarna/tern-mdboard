@@ -740,4 +740,72 @@ test("R-17 & D1-15: 💬 仅认合法 UUID/provider:id 且日期拒绝非法历�
 	equal(props_leap.due, "2028-02-29", "valid leap day accepted")
 end)
 
+test("remove_task_by_id_with_snapshot and restore_task_block roundtrip across shifted anchors, empty file, and duplicate guard", function()
+	local src = table.concat({
+		"# Tasks",
+		"- [ ] First 🆔 A1",
+		"    note line 1",
+		"    note line 2",
+		"- [ ] Second 🆔 A2",
+		"- [ ] Third 🆔 A3",
+	}, "\n") .. "\n"
+
+	local after_del, snap, del_err = task_writeback.remove_task_by_id_with_snapshot(src, "a1")
+	equal(del_err, nil, "remove_task_by_id_with_snapshot succeeds")
+	assert(after_del ~= nil and snap ~= nil, "returns updated content and snapshot")
+	equal(#snap.lines, 3, "captures task line and 2 indented body lines")
+
+	-- 原位无损恢复
+	local restored, res_err = task_writeback.restore_task_block(after_del :: string, snap :: any)
+	equal(res_err, nil, "restore_task_block succeeds")
+	equal(restored, src, "restored content matches original byte-for-byte")
+
+	-- 顶部外部新增行后仍通过相邻锚点恢复到原邻接位置
+	local shifted = "## New Section\n\n" .. (after_del :: string)
+	local restored_shifted, shift_err = task_writeback.restore_task_block(shifted, snap :: any)
+	equal(shift_err, nil, "restore with shifted anchors succeeds")
+	equal(restored_shifted, "## New Section\n\n" .. src, "restored between original anchor lines")
+
+	-- 重复 ID 拒绝恢复
+	local dup_out, dup_err = task_writeback.restore_task_block(restored :: string, snap :: any)
+	equal(dup_out, nil, "duplicate ID restore rejected")
+	assert(dup_err ~= nil and dup_err:find("already exists", 1, true) ~= nil, "duplicate error reported")
+
+	-- 外部重写导致双锚点全部丢失：必须报冲突，严禁按旧行号盲插
+	local bounded = "# A\n- [ ] x 🆔 A1\n# B\n"
+	local _, bounded_snap, b_err = task_writeback.remove_task_by_id_with_snapshot(bounded, "a1")
+	equal(b_err, nil, "bounded task removed")
+	local rewritten = "# Other\n其他内容\n"
+	local conflict_out, conflict_err = task_writeback.restore_task_block(rewritten, bounded_snap :: any)
+	equal(conflict_out, nil, "lost anchors must reject restore instead of blind line fallback")
+	assert(
+		conflict_err ~= nil and conflict_err:find("modified concurrently", 1, true) ~= nil,
+		"concurrent conflict error reported when anchors are lost"
+	)
+
+	-- 原有前后锚点的任务在外部被清空为空文件时，也必须拒绝恢复
+	local wiped_out, wiped_err = task_writeback.restore_task_block("", bounded_snap :: any)
+	equal(wiped_out, nil, "wiped file rejects restore when original task had neighbors")
+	assert(
+		wiped_err ~= nil and wiped_err:find("modified concurrently", 1, true) ~= nil,
+		"concurrent conflict error reported on wiped file"
+	)
+
+	-- 删除唯一任务变空文件后再恢复；若期间外部写入了新内容则拒绝盲插
+	local single = "- [ ] Only task 🆔 Z1\n    body\n"
+	local empty_after, single_snap, s_err = task_writeback.remove_task_by_id_with_snapshot(single, "z1")
+	equal(s_err, nil, "single task removed")
+	equal(empty_after, "", "file becomes empty")
+	local single_restored, sr_err = task_writeback.restore_task_block(empty_after :: string, single_snap :: any)
+	equal(sr_err, nil, "restore into empty file succeeds")
+	equal(single_restored, single, "empty file restored losslessly")
+
+	local non_empty_conflict, ne_err = task_writeback.restore_task_block("# Unrelated\n", single_snap :: any)
+	equal(non_empty_conflict, nil, "non-empty file rejects sole-task snapshot")
+	assert(
+		ne_err ~= nil and ne_err:find("modified concurrently", 1, true) ~= nil,
+		"concurrent conflict error reported for non-empty file on sole-task snapshot"
+	)
+end)
+
 return cases

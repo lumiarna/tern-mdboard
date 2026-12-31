@@ -820,6 +820,18 @@ function sync_host.delete_card_direct(pid: string, root: string?, id_key: string
 	return source_sync.delete_card(proj, id_key, nil)
 end
 
+function sync_host.restore_deleted_card_direct(
+	pid: string,
+	root: string?,
+	snapshot: source_sync.DeletedCardSnapshot
+): source_sync.RestoreCardResult
+	local proj, proj_err = resolve_project(pid, root)
+	if not proj then
+		return { ok = false, err = proj_err or "project not found" }
+	end
+	return source_sync.restore_deleted_card(proj, snapshot, nil)
+end
+
 function sync_host.merge_cards_direct(
 	pid: string,
 	root: string?,
