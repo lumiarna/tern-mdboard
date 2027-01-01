@@ -676,6 +676,17 @@ local function apply_board_cmd(st: BlockState, cx: BlockCx, msg: any, from_kv: b
 	end
 
 	local op = tostring(msg.op or "")
+	if op == "close_editor" then
+		remember_seen_cmd_id(st, cmd_id)
+		local applied = false
+		if st.standalone_editor == true then
+			host_edit.close_editor(st, cx)
+			applied = true
+		end
+		host_sync.clear_board_cmd_for_pid(st.pid, cmd_id)
+		return applied
+	end
+
 	local id_key = if type(msg.id_key) == "string" and msg.id_key ~= "" then msg.id_key:lower() else nil
 	if id_key == nil then
 		if from_kv == true then
@@ -1117,7 +1128,7 @@ function M.create_editor_block(): BlockDef<BlockState>
 					if not s.stopped then
 						s.stopped = true
 						pcall(function()
-							cx:exit()
+							cx:exit(0)
 						end)
 					end
 				end,

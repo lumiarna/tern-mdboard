@@ -3585,4 +3585,152 @@ test("standalone editor direct delete exits pane and main board Ctrl+Z restores 
 	end)
 end)
 
+test("宽屏任务编辑面板展开时：点击画布/顶栏空白处关闭面板，点击其他卡片照常切换编辑", function()
+	local dir = "/tmp/tern-org-task-editor-blank-click"
+	local note = "- [ ] First task 🆔 A1\n- [ ] Second task 🆔 A2\n"
+	with_host_env(dir, note, { 91 }, function(h)
+		local cx = h.make_cx(91)
+		local st = h.def.init(cx, {}, nil)
+
+		local function get_node_props(node: any): { [string]: any }
+			return (node and (node.props or node.p)) or {}
+		end
+
+		local function find_by_key(node: any, key: string): any
+			if type(node) ~= "table" then
+				return nil
+			end
+			local props = get_node_props(node)
+			if props.key == key then
+				return node
+			end
+			local children = node.children or node.c
+			if type(children) == "table" then
+				for _, ch in ipairs(children) do
+					local found = find_by_key(ch, key)
+					if found ~= nil then
+						return found
+					end
+				end
+			end
+			return nil
+		end
+
+		-- 未打开编辑面板时，toolbar 与 body-scroll 不绑定点击关闭
+		local closed_view = h.def.view(st, { cols = 120, rows = 40 })
+		local closed_toolbar = find_by_key(closed_view.main, "toolbar")
+		local closed_body = find_by_key(closed_view.main, "body-scroll")
+		equal(get_node_props(closed_toolbar).actions, nil, "toolbar has no click action when editor closed")
+		equal(get_node_props(closed_body).actions, nil, "body-scroll has no click action when editor closed")
+
+		-- 打开 A1 任务编辑面板（宽屏非模态抽屉）
+		h.def.event(st, { ev = "action", act = "edit-task", value = "a1" }, cx)
+		assert(st.active_modal ~= nil and st.active_modal.kind == "task_editor", "task editor opened for a1")
+
+		local wide_view = h.def.view(st, { cols = 120, rows = 40 })
+		local wide_overlay = find_by_key(wide_view.layer, "modal-task-editor")
+		local wide_toolbar = find_by_key(wide_view.main, "toolbar")
+		local wide_body = find_by_key(wide_view.main, "body-scroll")
+		equal(get_node_props(wide_overlay).modal, false, "wide task editor overlay stays non-modal")
+		equal(get_node_props(wide_overlay).actions, nil, "wide task editor does not swallow clicks via actions.outside")
+		equal(get_node_props(wide_toolbar).actions.click, "close-modal", "wide toolbar blank click closes editor")
+		equal(get_node_props(wide_body).actions.click, "close-modal", "wide body-scroll blank click closes editor")
+
+		-- 窄屏下沿用底部模态层 outside 关闭，不在 main 容器重复挂载 actions.click
+		local narrow_view = h.def.view(st, { cols = 70, rows = 40 })
+		local narrow_overlay = find_by_key(narrow_view.layer, "modal-task-editor")
+		local narrow_toolbar = find_by_key(narrow_view.main, "toolbar")
+		local narrow_body = find_by_key(narrow_view.main, "body-scroll")
+		equal(get_node_props(narrow_overlay).modal, true, "narrow task editor overlay is modal")
+		equal(get_node_props(narrow_overlay).actions.outside, "close-modal", "narrow overlay closes on outside press")
+		equal(get_node_props(narrow_toolbar).actions, nil, "narrow toolbar has no blank click action")
+		equal(get_node_props(narrow_body).actions, nil, "narrow body-scroll has no blank click action")
+
+		-- 点击另一张卡片（select=a2）：直接切换编辑到 A2，不关闭面板
+		h.def.event(st, { ev = "action", act = "select", value = "a2" }, cx)
+		assert(st.active_modal ~= nil and st.active_modal.kind == "task_editor", "editor stays open on card select")
+		equal((st.active_modal :: board_host_sync.TaskEditorModalState).id_key, "a2", "editor switched to A2")
+
+		-- 编辑脏标题后点击空白处（close-modal）：自动刷写脏文本并隐藏编辑面板
+		h.def.event(st, { ev = "focus", id = "layer.modal-task-editor.editor-title-input" }, cx)
+		h.def.event(st, { ev = "edit", id = "layer.modal-task-editor.editor-title-input", text = " updated" }, cx)
+		h.def.event(st, { ev = "action", act = "close-modal" }, cx)
+		equal(st.active_modal, nil, "blank click close-modal hides task editor")
+		equal(h.src_map["a2"].clean_title, "Second task updated", "dirty title flushed before closing editor")
+
+		-- 关闭后再渲染，toolbar 与 body-scroll 的空白点击动作已移除
+		local after_view = h.def.view(st, { cols = 120, rows = 40 })
+		equal(get_node_props(find_by_key(after_view.main, "toolbar")).actions, nil, "toolbar action cleared after close")
+		equal(get_node_props(find_by_key(after_view.main, "body-scroll")).actions, nil, "body-scroll action cleared after close")
+
+		h.def.unmount(st, cx)
+	end)
+end)
+
+test("Agent 会话页右侧独立任务编辑面板：仅当焦点从配对编辑窗格回到来源会话窗格时刷写并关闭", function()
+	local dir = "/tmp/tern-org-standalone-focus-away-close"
+	local note = "- [ ] Session task 🆔 A1\n"
+	with_host_env(dir, note, { 95, 96 }, function(h)
+		local ed_def = board_host.create_editor_block()
+		local ed_exited = 0
+		local ed_cx: any = h.make_cx(96)
+		ed_cx.exit = function()
+			ed_exited += 1
+		end
+		local ed_st = ed_def.init(ed_cx, { h.dir, "a1" }, nil)
+
+		-- 编辑脏标题，验证焦点切回来源会话关闭前会自动刷写
+		ed_def.event(ed_st, { ev = "focus", id = "layer.modal-task-editor.editor-title-input" }, ed_cx)
+		ed_def.event(ed_st, { ev = "edit", id = "layer.modal-task-editor.editor-title-input", text = " edited" }, ed_cx)
+
+		-- 注册配对关系：编辑窗格 96 附属于来源会话窗格 95
+		board_bridge.register_editor_pair(96, 95, ed_st.pid)
+
+		local sent_msgs: { any } = {}
+		local fake_win_cx: any = {
+			session = {
+				panes = function()
+					return {
+						{ pane = 95, tab = 7, kind = "agent", cwd = h.dir },
+						{ pane = 96, tab = 7, block = const.EDITOR_BLOCK_KIND, args = { h.dir, "a1" } },
+						{ pane = 98, tab = 7, kind = "shell", cwd = h.dir },
+						{ pane = 97, tab = 8, block = const.EDITOR_BLOCK_KIND, args = { h.dir, "a1" } },
+					}
+				end,
+				tab_of = function(_, pane_id: number)
+					if pane_id == 95 or pane_id == 96 or pane_id == 98 then
+						return 7
+					end
+					return 8
+				end,
+			},
+			hosts = {
+				send = function(_, _host, msg)
+					table.insert(sent_msgs, msg)
+					board_host.handle_message({ data = msg }, nil)
+				end,
+			},
+		}
+
+		-- 1. 切到同 Tab 的第 3 个分屏（98）：不误关编辑窗格 96
+		equal(board_bridge.close_paired_editor_on_focus_return(fake_win_cx, 96, 98, 7), false, "focusing third split keeps editor open")
+		equal(ed_exited, 0, "editor stays open when focusing third split")
+
+		-- 2. 从其他 Tab（97）切回来源会话（95）：prev_pane 不是配对编辑器 96，不误关
+		equal(board_bridge.close_paired_editor_on_focus_return(fake_win_cx, 97, 95, 7), false, "tab switch back does not close editor")
+		equal(ed_exited, 0, "editor stays open after tab switch")
+
+		-- 3. 焦点直接从配对编辑窗格（96）回到来源会话窗格（95）：刷写脏文本并关闭 96
+		equal(board_bridge.close_paired_editor_on_focus_return(fake_win_cx, 96, 95, 7), true, "returning from paired editor to anchor closes editor")
+		equal(#sent_msgs, 1, "one close_editor message sent")
+		equal(sent_msgs[1].op, "close_editor", "sent close_editor op")
+		equal(sent_msgs[1].target_pane, 96, "targeted paired editor pane 96")
+		equal(ed_exited, 1, "standalone editor exited on paired focus return")
+		equal(h.src_map["a1"].clean_title, "Session task edited", "dirty title flushed before exit")
+
+		board_bridge.forget_editor_pair(96)
+		ed_def.unmount(ed_st, ed_cx)
+	end)
+end)
+
 return cases

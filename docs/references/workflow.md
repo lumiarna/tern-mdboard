@@ -34,7 +34,7 @@ Tern 命令面板注册 6 条 `MDBoard:` 命令（[commands.luau](../../lib/adap
 | `MDBoard: 打开看板` | 全局 | 打开当前项目看板（未配置或无有效扫描源时弹出配置浮层） |
 | `MDBoard: 新建任务` | 全局 | 单行输入头插写入收件箱；在未关联任务的 `omp` `Agent Pane` 执行时自动绑定 `Agent Session` 并落入 `Doing` |
 | `MDBoard: 关联任务` | 已有活跃会话且未关联任务的 `omp` `Agent Pane` | 将当前 `omp` `Agent Session` 绑定至目标看板中归属本仓库（或尚未归属仓库）的已有未完成任务；`Backlog`/`Ready` 自动推进至 `Doing`，按需自动补标并直写 `💬` |
-| `MDBoard: 编辑任务` | 已关联任务的 `omp` `Agent Pane` | 在当前会话页右侧分屏打开独立编辑 Block（`mdboard.editor`）实时编辑当前任务，不跳转看板标签页 |
+| `MDBoard: 编辑任务` | 已关联任务的 `omp` `Agent Pane` | 在当前会话页右侧分屏打开独立编辑 Block（`mdboard.editor`）实时编辑当前任务，不跳转看板标签页；焦点从编辑窗格直接回到来源会话窗格时自动刷写脏文本并关闭（切 Tab 或切到其他分屏不会误关） |
 | `MDBoard: 新建 Worktree` | 已关联未完成任务的 `omp` `Agent Pane` | 创建独立 Worktree 分支、迁移会话并写入 `🌿` |
 | `MDBoard: 完成任务` | 已关联未完成任务的 `omp` `Agent Pane` | 合并清理 Worktree 分支、标记完成并直写源任务 |
 

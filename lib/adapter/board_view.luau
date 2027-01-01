@@ -2374,13 +2374,17 @@ local function build_task_editor_parts(
 	}
 end
 
+local function is_narrow_board_cols(cols: number): boolean
+	return type(cols) == "number" and cols > 0 and cols < 80
+end
+
 local function build_task_editor_overlay(
 	ui: any,
 	today: string,
 	ed: TaskEditorUiState,
 	cols: number
 ): any
-	local is_narrow = (type(cols) == "number" and cols > 0 and cols < 80)
+	local is_narrow = is_narrow_board_cols(cols)
 	local parts = build_task_editor_parts(ui, today, ed)
 	local body_nodes: { any } = { parts.close_x, parts.foot }
 	for _, node in ipairs(parts.field_nodes) do
@@ -2536,6 +2540,7 @@ function board_view.build(
 	end
 
 	local layer_nodes: { any } = {}
+	local wide_task_editor_open = false
 	if force_config_overlay or ui_state.modal == "config_editor" then
 		local overlay_state = ui_state.config_editor_state or build_fallback_inline_config_state(ui_state)
 		table.insert(layer_nodes, board_config_view.build_overlay(ui, overlay_state, ui_state.cols))
@@ -2547,6 +2552,7 @@ function board_view.build(
 		table.insert(layer_nodes, build_merge_confirm_modal(ui, ui_state.merge_confirm_state))
 	elseif ui_state.modal == "task_editor" and ui_state.task_editor_state ~= nil then
 		table.insert(layer_nodes, build_task_editor_overlay(ui, proj.today, ui_state.task_editor_state, ui_state.cols))
+		wide_task_editor_open = not is_narrow_board_cols(ui_state.cols)
 	end
 
 	local body_children: { any } = {}
@@ -2554,7 +2560,12 @@ function board_view.build(
 		table.insert(body_children, sub_bar)
 	end
 	table.insert(body_children, body)
-	local body_scroll = with_props(ui.col(body_children), { key = "body-scroll", role = "board.body-scroll" })
+	local body_scroll_props: { [string]: any } = { key = "body-scroll", role = "board.body-scroll" }
+	if wide_task_editor_open then
+		toolbar = with_props(toolbar, { actions = { click = "close-modal" } })
+		body_scroll_props.actions = { click = "close-modal" }
+	end
+	local body_scroll = with_props(ui.col(body_children), body_scroll_props)
 
 	return {
 		main = with_props(ui.col({ toolbar, body_scroll }), { role = "board.shell" }),

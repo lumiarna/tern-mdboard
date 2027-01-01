@@ -19,10 +19,16 @@ local text = require("../domain/text")
 
 local board_bridge = {}
 
+type EditorAnchorPair = {
+	anchor_pane: number,
+	pid: string,
+}
+
 local last_published_agent_sig: string? = nil
 local board_cmd_instance_id = string.format("%x-%x", os.time(), math.random(0, 0xFFFFFF))
 local board_cmd_seq = 0
 local project_sync_handler: ((WindowCx, state.ProjectState) -> ())? = nil
+local editor_pair_by_pane: { [number]: EditorAnchorPair } = {}
 
 function board_bridge.set_project_sync_handler(handler: ((WindowCx, state.ProjectState) -> ())?)
 	project_sync_handler = handler
@@ -35,9 +41,13 @@ end
 function board_bridge.push_board_cmd(
 	cx: WindowCx?,
 	pid: string,
-	cmd: { op: string, id_key: string, target_pane: number? }
+	cmd: { op: string, id_key: string?, target_pane: number? }
 ): boolean
-	if pid == "" or cmd.op == "" or cmd.id_key == "" then
+	if pid == "" or cmd.op == "" then
+		return false
+	end
+	local raw_id = if type(cmd.id_key) == "string" then cmd.id_key else ""
+	if cmd.op ~= "close_editor" and raw_id == "" then
 		return false
 	end
 	board_cmd_seq += 1
@@ -47,7 +57,7 @@ function board_bridge.push_board_cmd(
 		kind = const.BOARD_CMD_KIND,
 		pid = pid,
 		op = cmd.op,
-		id_key = cmd.id_key:lower(),
+		id_key = raw_id:lower(),
 		target_pane = cmd.target_pane,
 		cmd_id = board_cmd_instance_id .. ":" .. tostring(board_cmd_seq),
 		issued_wall_ms = wall_ms,
@@ -57,7 +67,7 @@ function board_bridge.push_board_cmd(
 		local send_fn = ((cx :: any).hosts :: any).send
 		if type(send_fn) == "function" then
 			local ok_s = pcall(function()
-				send_fn((cx :: any).hosts, nil, msg)
+				send_fn((cx :: any).hosts, "local", msg)
 			end)
 			if ok_s then
 				return true
@@ -379,6 +389,9 @@ function board_bridge.open_editor_beside(
 
 	local existing = find_existing_editor_pane_in_tab(cx, proj.cfg.pid, norm_root, anchor_tab)
 	if existing ~= nil then
+		if type(anchor_pane) == "number" and anchor_pane ~= existing then
+			editor_pair_by_pane[existing] = { anchor_pane = anchor_pane, pid = proj.cfg.pid }
+		end
 		cx.layout:focus(existing)
 		board_bridge.push_board_cmd(cx, proj.cfg.pid, {
 			op = "open_editor",
@@ -395,7 +408,77 @@ function board_bridge.open_editor_beside(
 	local opened = cx:new_block(const.EDITOR_BLOCK_KIND, { norm_root, norm_id }, "beside", opts)
 	if opened == nil then
 		cx:toast("error", "打开任务编辑器失败", "请运行 Reload plugins 并检查 tern plugin list。")
+	elseif type(opened) == "number" and type(anchor_pane) == "number" and anchor_pane ~= opened then
+		editor_pair_by_pane[opened] = { anchor_pane = anchor_pane, pid = proj.cfg.pid }
 	end
+end
+
+function board_bridge.register_editor_pair(editor_pane: number, anchor_pane: number, pid: string)
+	if editor_pane == anchor_pane or pid == "" then
+		return
+	end
+	editor_pair_by_pane[editor_pane] = { anchor_pane = anchor_pane, pid = pid }
+end
+
+function board_bridge.forget_editor_pair(pane_id: number)
+	editor_pair_by_pane[pane_id] = nil
+	for ed_pane, pair in pairs(editor_pair_by_pane) do
+		if pair.anchor_pane == pane_id then
+			editor_pair_by_pane[ed_pane] = nil
+		end
+	end
+end
+
+-- 仅当焦点直接从“已配对的独立任务编辑窗格”回到其“来源 Agent 会话窗格”（且两者仍在同一 Tab）时，
+-- 自动刷写并关闭该编辑窗格；切 Tab、打开新分屏或聚焦无关窗格均不误关。
+function board_bridge.close_paired_editor_on_focus_return(
+	cx: WindowCx,
+	prev_pane: number?,
+	focused_pane: number,
+	tab_id: number?
+): boolean
+	if type(prev_pane) ~= "number" or prev_pane == focused_pane then
+		return false
+	end
+	local pair = editor_pair_by_pane[prev_pane]
+	if pair == nil or pair.anchor_pane ~= focused_pane then
+		return false
+	end
+	local target_tab = if type(tab_id) == "number" and tab_id > 0
+		then tab_id
+		else resolve_pane_tab(cx, focused_pane)
+	if target_tab == nil then
+		return false
+	end
+	local ok_panes, panes = pcall(function()
+		return cx.session:panes()
+	end)
+	if not (ok_panes and type(panes) == "table") then
+		return false
+	end
+	local editor_live_in_tab = false
+	local anchor_live_in_tab = false
+	for _, p in ipairs(panes) do
+		if type(p) == "table" and p.tab == target_tab and type(p.pane) == "number" then
+			if p.pane == prev_pane and status.is_editor_pane(p :: any) then
+				editor_live_in_tab = true
+			elseif p.pane == focused_pane then
+				anchor_live_in_tab = true
+			end
+		end
+	end
+	if not (editor_live_in_tab and anchor_live_in_tab) then
+		if not editor_live_in_tab then
+			editor_pair_by_pane[prev_pane] = nil
+		end
+		return false
+	end
+	editor_pair_by_pane[prev_pane] = nil
+	board_bridge.push_board_cmd(cx, pair.pid, {
+		op = "close_editor",
+		target_pane = prev_pane,
+	})
+	return true
 end
 
 -- ============================================================================

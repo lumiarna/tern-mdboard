@@ -1235,10 +1235,17 @@ local function schedule_working_session_retry(cx: WindowCx, pane_id: number)
 	timer_fn(const.WORKING_SESSION_PROBE_RETRY_MS, step)
 end
 
+local last_focused_pane: number? = nil
+
 function orchestrator.on_focus(ev: FocusEvent, cx: WindowCx)
 	ensure_background_loops_alive(nil)
 	if not pending_drafts_reconciled then
 		orchestrator.reconcile_pending_drafts(cx)
+	end
+	local prev_pane = last_focused_pane
+	last_focused_pane = ev.pane
+	if type(ev.tab) == "number" and ev.tab > 0 then
+		board_bridge.close_paired_editor_on_focus_return(cx, prev_pane, ev.pane, ev.tab)
 	end
 	local ok_p, info = pcall(function()
 		return cx.session:pane(ev.pane)
@@ -1372,6 +1379,10 @@ function orchestrator.on_agent_finished(ev: AgentFinishedEvent, cx: WindowCx)
 end
 
 function orchestrator.on_pane_closed(ev: PaneEvent, cx: WindowCx?)
+	if last_focused_pane == ev.pane then
+		last_focused_pane = nil
+	end
+	board_bridge.forget_editor_pair(ev.pane)
 	clear_working_session_retry(ev.pane)
 	get_draft_manager():on_pane_closed(ev.pane)
 	cmd_ports.agent().forget_agent_pane_probe(ev.pane)

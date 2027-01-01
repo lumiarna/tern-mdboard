@@ -341,6 +341,10 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 	--sf-block-gap: 12px;
 	box-sizing: border-box;
 }
+/* 宽屏任务编辑抽屉展开时，顶栏与正文画布空白处绑定点击关闭，保持默认箭头光标（内部卡片与按钮自带手型光标） */
+.sf-main[data-surface="plugin.mdboard.main"] :is([data-role="board.toolbar"], [data-role="board.body-scroll"]).sf-act {
+	cursor: default;
+}
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-top"] { flex-wrap: nowrap; align-items: center; width: 100%; min-height: 28px; gap: 8px 10px; min-width: 0; }
 /* 按看板面板实际宽度分级收敛，始终保持单行不溢出（兼容侧边栏与分屏） */
 @container mdboard-tb (max-width: 1080px) {
