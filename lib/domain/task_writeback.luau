@@ -2,6 +2,7 @@
 -- Layer 2: 源文件 BOM/EOL 拆分与拼接、任务行/缩进正文解析与 ID/行号寻址写回。
 
 local const = require("./const")
+local task_body = require("./task_body")
 local task_properties = require("./task_properties")
 local task_sanitize = require("./task_sanitize")
 local text = require("./text")
@@ -1463,6 +1464,64 @@ function task_writeback.prepend_tasks_to_file(
 	end
 
 	return task_writeback.join_file(sf), prefix_text
+end
+
+-- 校验并返回精确合法 `YYYY-MM-DD` 日期字符串（校验闰年与月天数，供字典序比较）。
+function task_writeback.normalize_iso_date(raw: string?): string?
+	if type(raw) ~= "string" or not text.is_valid_date_yyyy_mm_dd(raw) then
+		return nil
+	end
+	return raw
+end
+
+-- 纯函数：校验任务是否满足 `⚡ [HH:MM]` 自动启动全部门控条件（Window 与 Host 权威认领共用）。
+-- 门控日期取 `gate_date = max(⏳, 🛫)`（均无视同 today）：
+-- `(gate_date < today) or (gate_date == today and now_hhmm >= (auto_start_time or "00:00"))`。
+function task_writeback.is_auto_start_eligible(
+	card: SourceTask?,
+	today: string,
+	now_hhmm: string?
+): boolean
+	if card == nil then
+		return false
+	end
+	if card.id_status ~= "valid" or card.id_key == nil or card.id_key == "" then
+		return false
+	end
+	if card.auto_start ~= true then
+		return false
+	end
+	if card.lane ~= "Backlog" and card.lane ~= "Ready" then
+		return false
+	end
+	if #task_body.extract_session_links(card.body) > 0 then
+		return false
+	end
+	local scheduled_iso = task_writeback.normalize_iso_date(card.scheduled)
+	local start_iso = task_writeback.normalize_iso_date(card.start_date)
+	local gate_date: string? = nil
+	if scheduled_iso ~= nil and start_iso ~= nil then
+		gate_date = if scheduled_iso >= start_iso then scheduled_iso else start_iso
+	else
+		gate_date = scheduled_iso or start_iso
+	end
+	if gate_date ~= nil and gate_date > today then
+		return false
+	end
+	local target_time = task_properties.normalize_auto_start_time(card.auto_start_time)
+	if target_time ~= nil then
+		-- 逾期（gate_date < today）直接放行补跑；当天或无日期任务须满足 `now_hhmm >= target_time`
+		if gate_date == nil or gate_date == today then
+			local eff_now = task_properties.normalize_auto_start_time(now_hhmm) or os.date("%H:%M")
+			if eff_now < target_time then
+				return false
+			end
+		end
+	end
+	if task_body.compose_agent_prompt(card.clean_title, card.body) == "" then
+		return false
+	end
+	return true
 end
 
 return task_writeback

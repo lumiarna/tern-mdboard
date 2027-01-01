@@ -212,6 +212,8 @@ local function make_cmd_ports(sys: system.SystemGateway): cmd_ports.CmdPorts
 			resolve_and_validate_card_tern_session = command_env.resolve_and_validate_card_tern_session,
 			prepare_selected_card_for_agent_async = command_env.prepare_selected_card_for_agent_async,
 			advance_card_to_doing_if_needed = command_env.advance_card_to_doing_if_needed,
+			claim_auto_start_async = sync_client.claim_auto_start,
+			release_auto_start_async = sync_client.release_auto_start,
 		},
 	}
 end

@@ -562,6 +562,19 @@ export type HostPort = {
 		cx: WindowCx?,
 		on_done: ((ok: boolean, err: string?, next_cx: WindowCx?) -> ())?
 	) -> (),
+	claim_auto_start_async: ((
+		proj: state.ProjectState,
+		id_key: string,
+		cx: WindowCx?,
+		on_done: (claimed: boolean, token: string?, next_cx: WindowCx?) -> (),
+		opts: { expected_raw_text: string?, expected_body: string? }?
+	) -> ())?,
+	release_auto_start_async: ((
+		proj: state.ProjectState,
+		id_key: string,
+		token: string?,
+		cx: WindowCx?
+	) -> ())?,
 }
 
 export type CmdPorts = {

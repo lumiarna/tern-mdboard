@@ -1305,6 +1305,14 @@ test("R-01: auto-start holds in_flight until async Doing writeback settles and s
 	local pending_rpc_replies: { { id_key: string, reply: (answer: any, err: string?, next_cx: any) -> () } } = {}
 
 	sync_client.set_transport(function(cx, payload, on_reply)
+		if payload.op == "claim_auto_start" then
+			on_reply({ ok = true, claimed = true, token = "mock-tok-" .. tostring(payload.id_key) }, nil, cx)
+			return true
+		end
+		if payload.op == "release_auto_start" then
+			on_reply({ ok = true, released = true }, nil, cx)
+			return true
+		end
 		if payload.op == "mutate_card" then
 			table.insert(pending_rpc_replies, {
 				id_key = tostring(payload.id_key),
@@ -1527,6 +1535,150 @@ test("R-01: authoritative nil get_card_detail (ok == true) evicts stale src_map 
 	command_env.panes.linked_task_by_pane = prev_linked
 	state.projects_by_pid = prev_by_pid
 	pcall(tern.fs.remove, root)
+end)
+
+test("cmd_auto_start coordinates via Host claim lease: silent skip on contention, release on pre-spawn error, keep lease on post-spawn writeback error", function()
+	local src_content = "- [ ] 跨窗口定时任务 ⚡ ⏳ 2026-12-19 🆔 C1\n"
+	local root, proj = make_temp_project("claim-lease", src_content)
+	local timers: { () -> () } = {}
+	local toasts: { { level: string, title: string, detail: string? } } = {}
+	local starts = 0
+	local released_tokens: { string } = {}
+
+	local claim_mode = "deny" -- "deny" | "allow"
+	local start_should_fail = false
+	local mutate_should_fail = false
+	local seq = 0
+
+	local cmd_ports = require("../lib/app/cmd_ports")
+	local prev_cmd_ports = cmd_ports.get()
+	local prev_app_ports = command_env.get_app_ports()
+
+	local function drain_timers()
+		local guard = 0
+		while #timers > 0 and guard < 20 do
+			guard += 1
+			local fn = table.remove(timers, 1) :: () -> ()
+			fn()
+		end
+	end
+
+	local fake_cx = {
+		agents = {
+			start = function(_s: any, _opts: any): number
+				if start_should_fail then
+					error("simulated spawn error")
+				end
+				starts += 1
+				return 900 + starts
+			end,
+			list = function()
+				return {}
+			end,
+		},
+		session = {
+			panes = function()
+				return {}
+			end,
+		},
+		toast = function(_s: any, level: string, title: string, detail: string?)
+			table.insert(toasts, { level = level, title = title, detail = detail })
+		end,
+	} :: any
+
+	local patched_host = table.clone(prev_cmd_ports.host)
+	patched_host.claim_auto_start_async = function(_p, _id, cx, on_done)
+		if claim_mode == "deny" then
+			on_done(false, nil, cx)
+			return
+		end
+		seq += 1
+		on_done(true, "tok-" .. tostring(seq), cx)
+	end
+	patched_host.release_auto_start_async = function(_p, _id, token, _cx)
+		if type(token) == "string" then
+			table.insert(released_tokens, token)
+		end
+	end
+	cmd_ports.set({
+		fs = prev_cmd_ports.fs,
+		agent = prev_cmd_ports.agent,
+		worktree = prev_cmd_ports.worktree,
+		host = patched_host,
+		system = prev_cmd_ports.system,
+	})
+	command_env.set_app_ports({
+		collect_linked_session_ids = prev_app_ports.collect_linked_session_ids,
+		mutate_card_async = function(p, id_key, patch, cx, on_done)
+			if mutate_should_fail then
+				if on_done then
+					on_done(false, "disk busy", cx)
+				end
+				return
+			end
+			prev_app_ports.mutate_card_async(p, id_key, patch, cx, on_done)
+		end,
+		get_card_detail_async = prev_app_ports.get_card_detail_async,
+		build_omp_start_command = prev_app_ports.build_omp_start_command,
+		kv_get = prev_app_ports.kv_get,
+	})
+	command_env.set_hooks({
+		register_or_refresh_project = function()
+			return proj, nil
+		end,
+		resolve_active_project = function()
+			return proj
+		end,
+		run_project_scan = function() end,
+		draft_manager = {
+			snapshot_candidate_dirs = function()
+				return {}
+			end,
+			register_draft = function() end,
+			on_pane_session_file = function()
+				return false
+			end,
+		},
+		timer = function(_ms: number, fn: (cx: any?) -> ())
+			table.insert(timers, function()
+				fn(fake_cx)
+			end)
+		end,
+	})
+
+	local ok_test, test_err = pcall(function()
+		-- 1. 已被他窗认领：静默跳过，不启动、不弹错、不记失败抑制
+		claim_mode = "deny"
+		cmd_auto_start.scan_and_enqueue(proj, nil, fake_cx, "2026-12-19")
+		drain_timers()
+		equal(starts, 0, "denied claim does not spawn agent")
+		equal(#toasts, 0, "denied claim emits no toast")
+
+		-- 2. 随后允许认领，且 spawn 前失败：应释放租约，允许后续重试
+		claim_mode = "allow"
+		start_should_fail = true
+		cmd_auto_start.scan_and_enqueue(proj, nil, fake_cx, "2026-12-19")
+		drain_timers()
+		equal(starts, 0, "failed pre-spawn does not increment starts")
+		equal(#released_tokens, 1, "pre-spawn failure releases claim lease")
+		equal(released_tokens[1], "tok-1", "released expected token tok-1")
+
+		-- 3. 重置单窗口失败抑制后，已成功拉起 Agent 但写回 Doing 失败：不得释放租约（保留 TTL 防他窗重拉）
+		cmd_auto_start.reset_runtime_state()
+		start_should_fail = false
+		mutate_should_fail = true
+		cmd_auto_start.scan_and_enqueue(proj, nil, fake_cx, "2026-12-19")
+		drain_timers()
+		equal(starts, 1, "agent spawned once even when Doing writeback fails")
+		equal(#released_tokens, 1, "post-spawn writeback failure keeps Host lease active")
+	end)
+
+	cmd_ports.set(prev_cmd_ports)
+	command_env.set_app_ports(prev_app_ports)
+	pcall(tern.fs.remove, root)
+	if not ok_test then
+		error(test_err, 0)
+	end
 end)
 
 return cases

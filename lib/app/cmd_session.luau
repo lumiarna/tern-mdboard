@@ -781,7 +781,8 @@ export type AutoStartLaunchCallback = (
 	ok: boolean,
 	err_title: string?,
 	err_detail: string?,
-	done_cx: WindowCx?
+	done_cx: WindowCx?,
+	spawned: boolean?
 ) -> ()
 
 -- `⚡` 自动启动模式：冻结 `before_by_dir`（SM05 核心不变量 10）后通过 Tern 原生 Agent API 原子提交提示词，
@@ -793,7 +794,7 @@ function cmd_session.launch_auto_start_for_prepared_card(
 )
 	local hooks = cmd_ports.host().get_hooks()
 	if not hooks then
-		on_done(false, "自动启动会话失败", "插件尚未就绪。", cx)
+		on_done(false, "自动启动会话失败", "插件尚未就绪。", cx, false)
 		return
 	end
 	local target_cwd = prep.agent_cwd
@@ -801,7 +802,7 @@ function cmd_session.launch_auto_start_for_prepared_card(
 	if prep.mapped_target ~= nil then
 		local live_plan, live_err = cmd_ports.host().query_tern_session_plan(cx, prep.mapped_target)
 		if live_err ~= nil or live_plan == nil then
-			on_done(false, "目标 Tern 会话不可用", tostring(live_err), cx)
+			on_done(false, "目标 Tern 会话不可用", tostring(live_err), cx, false)
 			return
 		end
 		plan_to_apply = live_plan
@@ -810,7 +811,7 @@ function cmd_session.launch_auto_start_for_prepared_card(
 	local function spawn_and_submit_omp(spawn_cx: WindowCx): boolean
 		local cur_hooks = cmd_ports.host().get_hooks()
 		if not cur_hooks then
-			on_done(false, "自动启动会话失败", "插件尚未就绪。", spawn_cx)
+			on_done(false, "自动启动会话失败", "插件尚未就绪。", spawn_cx, false)
 			return false
 		end
 		local candidate_dirs = cmd_ports.agent().candidate_session_dirs_for_cwd(target_cwd, cmd_ports.host().cached_home())
@@ -843,7 +844,7 @@ function cmd_session.launch_auto_start_for_prepared_card(
 		end
 
 		if not ok_start or type(pane_or_err) ~= "number" then
-			on_done(false, "自动启动 Agent 失败", tostring(pane_or_err), spawn_cx)
+			on_done(false, "自动启动 Agent 失败", tostring(pane_or_err), spawn_cx, false)
 			return false
 		end
 
@@ -871,10 +872,10 @@ function cmd_session.launch_auto_start_for_prepared_card(
 			function(adv_ok: boolean, adv_err: string?, adv_cx: WindowCx?)
 				local eff_cx = adv_cx or spawn_cx
 				if not adv_ok then
-					on_done(false, "推进任务至进行中失败", tostring(adv_err or "写回源文档失败"), eff_cx)
+					on_done(false, "推进任务至进行中失败", tostring(adv_err or "写回源文档失败"), eff_cx, true)
 					return
 				end
-				on_done(true, nil, nil, eff_cx)
+				on_done(true, nil, nil, eff_cx, true)
 			end
 		)
 		return true
@@ -886,7 +887,7 @@ function cmd_session.launch_auto_start_for_prepared_card(
 		plan_to_apply,
 		spawn_and_submit_omp,
 		function(err_title: string, err_detail: string, active_cx: WindowCx)
-			on_done(false, err_title, err_detail, active_cx)
+			on_done(false, err_title, err_detail, active_cx, false)
 		end,
 		true
 	)

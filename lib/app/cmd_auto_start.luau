@@ -6,8 +6,6 @@ local cmd_session = require("./cmd_session")
 local config = require("../domain/config")
 local source_sync = require("./source_sync")
 local state = require("../domain/state")
-local task_body = require("../domain/task_body")
-local task_properties = require("../domain/task_properties")
 local task_writeback = require("../domain/task_writeback")
 local text = require("../domain/text")
 
@@ -30,62 +28,18 @@ local function make_task_key(proj: state.ProjectState, id_key: string): string
 	return proj.cfg.pid .. "\0" .. id_key:lower()
 end
 
--- 校验并返回精确合法 `YYYY-MM-DD` 日期字符串（校验闰年与月天数，供字典序比较）。
+-- 校验并返回精确合法 `YYYY-MM-DD` 日期字符串（复用 domain 纯函数）。
 function cmd_auto_start.normalize_iso_date(raw: string?): string?
-	if type(raw) ~= "string" or not text.is_valid_date_yyyy_mm_dd(raw) then
-		return nil
-	end
-	return raw
+	return task_writeback.normalize_iso_date(raw)
 end
 
--- 纯函数：校验任务是否满足 `⚡ [HH:MM]` 自动启动全部门控条件。
--- 门控日期取 `gate_date = max(⏳, 🛫)`（均无视同 today）：
--- `(gate_date < today) or (gate_date == today and now_hhmm >= (auto_start_time or "00:00"))`。
+-- 纯函数：校验任务是否满足 `⚡ [HH:MM]` 自动启动全部门控条件（复用 domain 纯函数）。
 function cmd_auto_start.is_card_eligible(
 	card: task_writeback.SourceTask?,
 	today: string,
 	now_hhmm: string?
 ): boolean
-	if card == nil then
-		return false
-	end
-	if card.id_status ~= "valid" or card.id_key == nil or card.id_key == "" then
-		return false
-	end
-	if card.auto_start ~= true then
-		return false
-	end
-	if card.lane ~= "Backlog" and card.lane ~= "Ready" then
-		return false
-	end
-	if #task_body.extract_session_links(card.body) > 0 then
-		return false
-	end
-	local scheduled_iso = cmd_auto_start.normalize_iso_date(card.scheduled)
-	local start_iso = cmd_auto_start.normalize_iso_date(card.start_date)
-	local gate_date: string? = nil
-	if scheduled_iso ~= nil and start_iso ~= nil then
-		gate_date = if scheduled_iso >= start_iso then scheduled_iso else start_iso
-	else
-		gate_date = scheduled_iso or start_iso
-	end
-	if gate_date ~= nil and gate_date > today then
-		return false
-	end
-	local target_time = task_properties.normalize_auto_start_time(card.auto_start_time)
-	if target_time ~= nil then
-		-- 逾期（gate_date < today）直接放行补跑；当天或无日期任务须满足 `now_hhmm >= target_time`
-		if gate_date == nil or gate_date == today then
-			local eff_now = task_properties.normalize_auto_start_time(now_hhmm) or os.date("%H:%M")
-			if eff_now < target_time then
-				return false
-			end
-		end
-	end
-	if task_body.compose_agent_prompt(card.clean_title, card.body) == "" then
-		return false
-	end
-	return true
+	return task_writeback.is_auto_start_eligible(card, today, now_hhmm)
 end
 
 -- 按源路径、行号与 id_key 确定性收集当前项目全部满足自动启动条件的源任务。
@@ -251,28 +205,53 @@ function drain_next(active_cx: WindowCx?)
 	end
 	prep.omp_command = omp_cmd
 
-	cmd_session.launch_auto_start_for_prepared_card(
-		active_cx,
-		prep,
-		function(ok: boolean, err_title: string?, err_detail: string?, done_cx: WindowCx?)
-			in_flight[task_key] = nil
-			local eff_cx = done_cx or active_cx
-			if ok then
-				suppressed_failures[task_key] = nil
-				cmd_ports.host().publish_agent_states(eff_cx)
-				toast_safe(
-					eff_cx,
-					"success",
-					"已自动启动会话: " .. snap.card_id,
-					summarize_toast_prompt(snap.clean_title, prep.prompt)
-				)
-			else
-				suppressed_failures[task_key] = failure_sig
-				toast_safe(eff_cx, "error", err_title or "自动启动会话失败", err_detail or "")
+	local function launch_with_claim(launch_cx: WindowCx, claim_token: string?)
+		cmd_session.launch_auto_start_for_prepared_card(
+			launch_cx,
+			prep,
+			function(ok: boolean, err_title: string?, err_detail: string?, done_cx: WindowCx?, spawned: boolean?)
+				in_flight[task_key] = nil
+				local eff_cx = done_cx or launch_cx
+				-- 仅在启动成功或尚未实际拉起 Agent 前失败时释放租约；若已拉起 Agent 但写回 Doing 失败则保留 TTL 租约，防其他窗口立即重拉
+				if claim_token ~= nil and host.release_auto_start_async ~= nil and (ok or spawned ~= true) then
+					host.release_auto_start_async(proj, id_key, claim_token, eff_cx)
+				end
+				if ok then
+					suppressed_failures[task_key] = nil
+					cmd_ports.host().publish_agent_states(eff_cx)
+					toast_safe(
+						eff_cx,
+						"success",
+						"已自动启动会话: " .. snap.card_id,
+						summarize_toast_prompt(snap.clean_title, prep.prompt)
+					)
+				else
+					suppressed_failures[task_key] = failure_sig
+					toast_safe(eff_cx, "error", err_title or "自动启动会话失败", err_detail or "")
+				end
+				schedule_next(eff_cx)
 			end
-			schedule_next(eff_cx)
-		end
-	)
+		)
+	end
+
+	if host.claim_auto_start_async ~= nil then
+		host.claim_auto_start_async(proj, id_key, active_cx, function(claimed: boolean, claim_token: string?, claim_cx: WindowCx?)
+			local eff_cx = claim_cx or active_cx
+			if not claimed then
+				-- 已被其他 Window VM 认领或 Host 权威状态/版本已变化：静默跳过，不记失败抑制也不弹错
+				in_flight[task_key] = nil
+				schedule_next(eff_cx)
+				return
+			end
+			launch_with_claim(eff_cx, claim_token)
+		end, {
+			expected_raw_text = card.raw_text,
+			expected_body = card.body,
+		})
+		return
+	end
+
+	launch_with_claim(active_cx, nil)
 end
 
 -- 同步完成后的统一入口：安全门禁通过后将到期 `⚡ [HH:MM]` 任务加入串行队列。

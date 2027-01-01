@@ -961,4 +961,63 @@ function sync_client.resolve_conflicts(
 	end
 end
 
+-- 向全局单实例 Host 申请定时任务原子认领租约，避免多个 Tern Window VM 并发重复拉起同一 `⚡` 任务。
+function sync_client.claim_auto_start(
+	proj: state.ProjectState,
+	id_key: string,
+	cx: WindowCx?,
+	on_done: (claimed: boolean, token: string?, next_cx: WindowCx?) -> (),
+	opts: { expected_raw_text: string?, expected_body: string? }?
+)
+	local dispatched = send_rpc(cx, "claim_auto_start", {
+		pid = proj.cfg.pid,
+		root = proj.cfg.root,
+		id_key = id_key,
+		expected_raw_text = if opts ~= nil then opts.expected_raw_text else nil,
+		expected_body = if opts ~= nil then opts.expected_body else nil,
+	}, function(answer, err, next_cx)
+		if type(answer) == "table" and type(answer.summary) == "table" then
+			sync_client.apply_summary(answer.summary :: SyncProjectSummary, next_cx)
+		end
+		if
+			err == nil
+			and type(answer) == "table"
+			and answer.ok == true
+			and answer.claimed == true
+			and type(answer.token) == "string"
+			and answer.token ~= ""
+		then
+			on_done(true, answer.token, next_cx)
+			return
+		end
+		on_done(false, nil, next_cx)
+	end)
+
+	if not dispatched then
+		if sync_client.is_host_engine_active(cx) then
+			-- Host 引擎已启用但 RPC 暂不可用时保守跳过，避免无仲裁状态下多窗口重复拉起
+			on_done(false, nil, cx)
+			return
+		end
+		on_done(true, nil, cx)
+	end
+end
+
+function sync_client.release_auto_start(
+	proj: state.ProjectState,
+	id_key: string,
+	token: string?,
+	cx: WindowCx?
+)
+	if type(token) ~= "string" or token == "" then
+		return
+	end
+	send_rpc(cx, "release_auto_start", {
+		pid = proj.cfg.pid,
+		root = proj.cfg.root,
+		id_key = id_key,
+		token = token,
+	}, function(_answer, _err, _next_cx) end)
+end
+
 return sync_client

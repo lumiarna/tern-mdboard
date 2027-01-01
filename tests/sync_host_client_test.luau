@@ -55,6 +55,7 @@ type MemEnv = {
 	run_in_window: <T>(fn: () -> T) -> T,
 	drain_timers: (max_steps: number?) -> (),
 	advance_ms: (delta: number) -> (),
+	set_clock: (today_str: string?, hhmm_str: string?) -> (),
 	cleanup: () -> (),
 }
 
@@ -63,6 +64,8 @@ local function make_dual_vm_env(cfg_json: string, extra_files: { [string]: strin
 	local kv: { [string]: any } = {}
 	local warnings: { string } = {}
 	local now_ms = 10000
+	local host_today = "2026-12-21"
+	local host_now_hhmm = "09:00"
 	local timers: { { due: number, fn: () -> () } } = {}
 	local home = "/mock/home"
 	local data_dir = "/mock/data"
@@ -271,7 +274,10 @@ local function make_dual_vm_env(cfg_json: string, extra_files: { [string]: strin
 				return now_ms
 			end,
 			today = function(): string
-				return "2026-12-21"
+				return host_today
+			end,
+			now_hhmm = function(): string
+				return host_now_hhmm
 			end,
 			warn = function(msg: string)
 				table.insert(warnings, msg)
@@ -337,6 +343,15 @@ local function make_dual_vm_env(cfg_json: string, extra_files: { [string]: strin
 		drain_timers(100)
 	end
 
+	local function set_clock(today_str: string?, hhmm_str: string?)
+		if today_str ~= nil then
+			host_today = today_str
+		end
+		if hhmm_str ~= nil then
+			host_now_hhmm = hhmm_str
+		end
+	end
+
 	local function cleanup()
 		sync_host.reset()
 		sync_client.reset()
@@ -364,6 +379,7 @@ local function make_dual_vm_env(cfg_json: string, extra_files: { [string]: strin
 		run_in_window = run_in_window,
 		drain_timers = drain_timers,
 		advance_ms = advance_ms,
+		set_clock = set_clock,
 		cleanup = cleanup,
 	}
 end
@@ -1313,6 +1329,224 @@ test("dual-VM RPC list_linkable_tasks filters Done/Callout/other-repo tag_sessio
 		assert(ok_conflict_tag, "concurrent tag conflict still writes session link")
 		local line3 = env.files["/mock/proj/TASKS.md"]:match("- %[/] Doing backend task[^\n]*")
 		assert(line3 ~= nil and line3:find("#frontend", 1, true) == nil, "auto_tag_if_compatible skipped conflicting #frontend")
+	end)
+
+	env.cleanup()
+	if not ok_run then
+		error(run_err, 0)
+	end
+end)
+
+-- ============================================================================
+-- 用例：Host 单写者 auto_start 原子认领租约（防多 Window VM 并发双触发）
+-- ============================================================================
+
+test("E2E JSON-RPC: claim_auto_start enforces single-winner lease across windows with TTL and release", function()
+	local cfg_json = tern.json.encode({
+		sync = {
+			scan_paths = { "TASKS.md" },
+			inbox_path = "TASKS.md",
+			scan_interval = "5m",
+		},
+	}, true)
+	local env = make_dual_vm_env(cfg_json, {
+		["/mock/proj/TASKS.md"] = "- [ ] 每日巡检 ⚡ ⏳ 2026-12-19 🆔 101\n",
+	})
+
+	local ok_run, run_err = pcall(function()
+		local p = make_window_mirror(env)
+		local reg_ok = false
+		env.run_in_window(function()
+			sync_client.register_project(env.root, nil, function(ok)
+				reg_ok = ok
+			end)
+		end)
+		assert_eq(reg_ok, true, "register_project ok")
+
+		local scan_done = false
+		env.run_in_window(function()
+			sync_client.sync_now(p, nil, function(res)
+				assert(#res.errors == 0, "sync_now succeeded")
+				scan_done = true
+			end)
+		end)
+		env.advance_ms(200)
+		assert_eq(scan_done, true, "sync_now completed")
+
+		-- 1. 模拟两个 Window VM 并发认领同一到期任务：仅首个成功，第二个被拒绝
+		local c1, tok1: string? = false, nil
+		local c2, tok2: string? = false, nil
+		env.run_in_window(function()
+			sync_client.claim_auto_start(p, "101", nil, function(claimed, token)
+				c1, tok1 = claimed, token
+			end)
+			sync_client.claim_auto_start(p, "101", nil, function(claimed, token)
+				c2, tok2 = claimed, token
+			end)
+		end)
+		assert_eq(c1, true, "first window wins auto_start claim")
+		assert(tok1 ~= nil and tok1 ~= "", "first window receives non-empty lease token")
+		assert_eq(c2, false, "second window rejected while lease active")
+		assert_eq(tok2, nil, "second window receives nil token")
+
+		-- 2. 错误 token 无法误释他窗租约；正确 token 释放后允许重新认领
+		env.run_in_window(function()
+			sync_client.release_auto_start(p, "101", "wrong-token", nil)
+		end)
+		local c_still_locked = true
+		env.run_in_window(function()
+			sync_client.claim_auto_start(p, "101", nil, function(claimed)
+				c_still_locked = claimed
+			end)
+		end)
+		assert_eq(c_still_locked, false, "wrong token cannot release active lease")
+
+		env.run_in_window(function()
+			sync_client.release_auto_start(p, "101", tok1, nil)
+		end)
+		local c3, tok3: string? = false, nil
+		env.run_in_window(function()
+			sync_client.claim_auto_start(p, "101", nil, function(claimed, token)
+				c3, tok3 = claimed, token
+			end)
+		end)
+		assert_eq(c3, true, "re-claim succeeds after valid release")
+		assert(tok3 ~= nil and tok3 ~= tok1, "re-claim issues fresh token")
+
+		-- 3. 租约过期后自动释放，避免窗口崩溃永久锁卡
+		env.advance_ms(const.AUTO_START_CLAIM_TTL_MS + 1)
+		local c4, tok4: string? = false, nil
+		env.run_in_window(function()
+			sync_client.claim_auto_start(p, "101", nil, function(claimed, token)
+				c4, tok4 = claimed, token
+			end)
+		end)
+		assert_eq(c4, true, "claim succeeds after lease TTL expires")
+		assert(tok4 ~= nil, "expired lease replaced with new token")
+
+		-- 4. 卡片推进至 Doing 后，即使无活动租约也会因资格不符被 Host 拒绝
+		env.run_in_window(function()
+			sync_client.mutate_card(p, "101", { lane = "Doing" }, nil, function(ok)
+				assert(ok, "mutate_card to Doing ok")
+			end)
+		end)
+		local c5 = true
+		env.run_in_window(function()
+			sync_client.claim_auto_start(p, "101", nil, function(claimed)
+				c5 = claimed
+			end)
+		end)
+		assert_eq(c5, false, "Doing card rejected by claim_auto_start")
+	end)
+
+	env.cleanup()
+	if not ok_run then
+		error(run_err, 0)
+	end
+end)
+
+test("E2E JSON-RPC: claim_auto_start rejects stale summary when Host rescheduled to tomorrow, before target time, or mutated prompt/model", function()
+	local cfg_json = tern.json.encode({
+		sync = {
+			scan_paths = { "TASKS.md" },
+			inbox_path = "TASKS.md",
+			scan_interval = "5m",
+		},
+	}, true)
+	local env = make_dual_vm_env(cfg_json, {
+		["/mock/proj/TASKS.md"] = table.concat({
+			"- [ ] 每日巡检 ⚡ 09:30 ⏳ 2026-12-21 🤖 sonnet 🆔 201",
+			"    检查旧版指标",
+			"",
+		}, "\n"),
+	})
+	env.set_clock("2026-12-21", "09:00")
+
+	local ok_run, run_err = pcall(function()
+		local p = make_window_mirror(env)
+		local reg_ok = false
+		env.run_in_window(function()
+			sync_client.register_project(env.root, nil, function(ok)
+				reg_ok = ok
+			end)
+		end)
+		assert_eq(reg_ok, true, "register_project ok")
+
+		local scan_done = false
+		env.run_in_window(function()
+			sync_client.sync_now(p, nil, function(res)
+				assert(#res.errors == 0, "sync_now succeeded")
+				scan_done = true
+			end)
+		end)
+		env.advance_ms(200)
+		assert_eq(scan_done, true, "sync_now completed")
+
+		local stale_card = assert(p.src_map["201"], "window has initial card snapshot")
+		local stale_raw = stale_card.raw_text
+		local stale_body = stale_card.body
+
+		-- 1. 时刻未到（09:00 < 09:30）：Host 完整到期判定拒绝认领
+		local c_before_time = true
+		env.run_in_window(function()
+			sync_client.claim_auto_start(p, "201", nil, function(claimed)
+				c_before_time = claimed
+			end, { expected_raw_text = stale_raw, expected_body = stale_body })
+		end)
+		assert_eq(c_before_time, false, "Host rejects claim before auto_start_time 09:30")
+
+		-- 2. 到达 09:30，但另一窗口/看板在 Host 侧已把卡片改期到明天（2026-12-22）：
+		--    旧窗口仍拿着旧摘要发起认领（即便不传 expected_*），Host 也必须按最新日期拒绝并推回新摘要
+		env.set_clock("2026-12-21", "09:30")
+		env.run_in_host(function()
+			local res = sync_host.mutate_card_direct(p.cfg.pid, env.root, "201", { scheduled = "2026-12-22" })
+			assert(res.ok, "Host rescheduled card to tomorrow: " .. tostring(res.err))
+		end)
+		local c_rescheduled = true
+		env.run_in_window(function()
+			sync_client.claim_auto_start(p, "201", nil, function(claimed)
+				c_rescheduled = claimed
+			end)
+		end)
+		assert_eq(c_rescheduled, false, "Host rejects stale window claim after reschedule to tomorrow")
+		assert_eq(p.src_map["201"].scheduled, "2026-12-22", "rejected claim refreshes window mirror with new scheduled date")
+
+		-- 3. 改回今天（仍然到期），且源文件更新了模型与正文提示词；旧窗口拿着旧 expected_raw_text/expected_body 认领应被拒绝，
+		--    避免用旧 prep（旧提示词/旧模型）启动 Agent；用刷新后的新版本再次认领才成功
+		env.files["/mock/proj/TASKS.md"] = table.concat({
+			"- [ ] 每日巡检 ⚡ 09:30 ⏳ 2026-12-21 🤖 opus 🆔 201",
+			"    检查新版指标",
+			"",
+		}, "\n")
+		local rescan_done = false
+		env.run_in_host(function()
+			local ok_t, err_t = sync_host.trigger_scan_direct(p.cfg.pid, env.root, function()
+				rescan_done = true
+			end)
+			assert(ok_t, "Host rescan triggered: " .. tostring(err_t))
+		end)
+		env.advance_ms(200)
+		assert_eq(rescan_done, true, "Host rescan completed")
+		local c_stale_ver = true
+		env.run_in_window(function()
+			sync_client.claim_auto_start(p, "201", nil, function(claimed)
+				c_stale_ver = claimed
+			end, { expected_raw_text = stale_raw, expected_body = stale_body })
+		end)
+		assert_eq(c_stale_ver, false, "Host rejects claim when prepared raw_text/body is stale")
+
+		local fresh_card = assert(p.src_map["201"], "window mirror refreshed after stale_card rejection")
+		assert(fresh_card.raw_text:find("opus", 1, true) ~= nil, "window mirror now reflects updated model")
+		assert(fresh_card.body:find("检查新版指标", 1, true) ~= nil, "window mirror now reflects updated prompt body")
+
+		local c_fresh, tok_fresh: string? = false, nil
+		env.run_in_window(function()
+			sync_client.claim_auto_start(p, "201", nil, function(claimed, token)
+				c_fresh, tok_fresh = claimed, token
+			end, { expected_raw_text = fresh_card.raw_text, expected_body = fresh_card.body })
+		end)
+		assert_eq(c_fresh, true, "claim succeeds with fresh card version once due")
+		assert(tok_fresh ~= nil and tok_fresh ~= "", "fresh claim returns lease token")
 	end)
 
 	env.cleanup()

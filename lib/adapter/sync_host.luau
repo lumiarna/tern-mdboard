@@ -105,6 +105,7 @@ export type SyncHostPorts = {
 	timer: (ms: number, fn: () -> ()) -> (),
 	now_ms: () -> number,
 	today: (() -> string)?,
+	now_hhmm: (() -> string)?,
 	warn: (msg: string) -> (),
 	resolve_jsonl_paths_batch: (
 		cwd: string,
@@ -150,6 +151,11 @@ type ProjectConfigFault = {
 	err: string,
 }
 
+type AutoStartClaim = {
+	token: string,
+	expires_ms: number,
+}
+
 local ports: SyncHostPorts? = nil
 local loop_gen = 0
 local loops_started = false
@@ -157,6 +163,12 @@ local global_rev = 0
 local project_revs: { [string]: number } = {}
 local project_config_faults: { [string]: ProjectConfigFault } = {}
 local task_listeners: { [TasksListener]: boolean } = {}
+local auto_start_claim_seq = 0
+local auto_start_claims: { [string]: AutoStartClaim } = {}
+
+local function make_auto_start_claim_key(pid: string, id_key: string): string
+	return pid .. "\0" .. id_key:lower()
+end
 
 local function get_ports(): SyncHostPorts
 	if ports == nil then
@@ -171,6 +183,14 @@ local function current_today(): string
 		return p.today()
 	end
 	return os.date("%Y-%m-%d")
+end
+
+local function current_now_hhmm(): string
+	local p = get_ports()
+	if p.now_hhmm ~= nil then
+		return p.now_hhmm()
+	end
+	return os.date("%H:%M")
 end
 
 local function notify_task_listeners(pid: string)
@@ -682,6 +702,8 @@ function sync_host.reset()
 	table.clear(project_revs)
 	table.clear(project_config_faults)
 	table.clear(task_listeners)
+	auto_start_claim_seq = 0
+	table.clear(auto_start_claims)
 	ports = nil
 end
 
@@ -1040,6 +1062,81 @@ function sync_host.handle_message(ev: any, _cx: any): any
 		return nil
 	end
 
+	if op == "claim_auto_start" then
+		local id_key = tostring(data.id_key or "")
+		if id_key == "" then
+			return { ok = false, claimed = false, err = "invalid claim_auto_start args" }
+		end
+		if proj.scan_incomplete == true or proj.has_sync_conflicts == true or next(proj.duplicate_keys) ~= nil then
+			return {
+				ok = true,
+				claimed = false,
+				reason = "project_gated",
+				summary = sync_host.build_project_summary(proj),
+			}
+		end
+		local nk = id_key:lower()
+		local card = proj.src_map[nk]
+		if not task_writeback.is_auto_start_eligible(card, current_today(), current_now_hhmm()) then
+			return {
+				ok = true,
+				claimed = false,
+				reason = "not_eligible",
+				summary = sync_host.build_project_summary(proj),
+			}
+		end
+		if
+			(type(data.expected_raw_text) == "string" and (card :: task_writeback.SourceTask).raw_text ~= data.expected_raw_text)
+			or (type(data.expected_body) == "string" and (card :: task_writeback.SourceTask).body ~= data.expected_body)
+		then
+			return {
+				ok = true,
+				claimed = false,
+				reason = "stale_card",
+				summary = sync_host.build_project_summary(proj),
+			}
+		end
+		local now_ms = get_ports().now_ms()
+		local claim_key = make_auto_start_claim_key(proj.cfg.pid, nk)
+		local existing = auto_start_claims[claim_key]
+		if existing ~= nil and existing.expires_ms > now_ms then
+			return {
+				ok = true,
+				claimed = false,
+				reason = "already_claimed",
+				summary = sync_host.build_project_summary(proj),
+			}
+		end
+		local raw_ttl = tonumber(data.ttl_ms)
+		local ttl_ms = if raw_ttl ~= nil then math.clamp(math.floor(raw_ttl), 1000, 600000) else const.AUTO_START_CLAIM_TTL_MS
+		auto_start_claim_seq += 1
+		local token = tostring(auto_start_claim_seq) .. ":" .. tostring(math.floor(now_ms))
+		auto_start_claims[claim_key] = {
+			token = token,
+			expires_ms = now_ms + ttl_ms,
+		}
+		return {
+			ok = true,
+			claimed = true,
+			token = token,
+		}
+	end
+
+	if op == "release_auto_start" then
+		local id_key = tostring(data.id_key or "")
+		local token = tostring(data.token or "")
+		if id_key == "" or token == "" then
+			return { ok = false, released = false, err = "invalid release_auto_start args" }
+		end
+		local claim_key = make_auto_start_claim_key(proj.cfg.pid, id_key)
+		local existing = auto_start_claims[claim_key]
+		if existing ~= nil and existing.token == token then
+			auto_start_claims[claim_key] = nil
+			return { ok = true, released = true }
+		end
+		return { ok = true, released = false }
+	end
+
 	if op == "mutate_card" then
 		local id_key = tostring(data.id_key or "")
 		local patch = data.patch
@@ -1048,11 +1145,15 @@ function sync_host.handle_message(ev: any, _cx: any): any
 		end
 		local ok_m, err_m, conflict = source_sync.mutate_card(proj, id_key, patch :: source_sync.CardMutationPatch, nil)
 		local nk = id_key:lower()
+		local updated = proj.src_map[nk]
+		if ok_m and (updated == nil or (updated.lane ~= "Backlog" and updated.lane ~= "Ready")) then
+			auto_start_claims[make_auto_start_claim_key(proj.cfg.pid, nk)] = nil
+		end
 		return {
 			ok = ok_m,
 			err = err_m,
 			conflict = conflict == true,
-			src_task = proj.src_map[nk],
+			src_task = updated,
 			summary = sync_host.build_project_summary(proj),
 		}
 	end
