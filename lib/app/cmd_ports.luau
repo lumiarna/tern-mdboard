@@ -67,6 +67,151 @@ export type CompleteCardResult = {
 	err: string?,
 }
 
+export type DuplicateConflictAction =
+	"reassign_id"
+	| "merge_delete"
+	| "merge_append_delete"
+	| "strip_session_link"
+
+export type DuplicateConflictKind =
+	"source_duplicate"
+	| "session_duplicate"
+	| "content_duplicate"
+
+export type DuplicateConflictEntry = {
+	id_key: string,
+	id: string,
+	path: string,
+	source_path: string,
+	winner_path: string?,
+	line: number,
+	expected_line: string?,
+	lane: string?,
+	clean_title: string,
+	raw_text: string,
+	body: string,
+	action: DuplicateConflictAction,
+	session_id: string?,
+}
+
+export type DuplicateConflict = {
+	id_key: string,
+	id: string,
+	kind: DuplicateConflictKind,
+	session_id: string?,
+	primary_path: string,
+	primary_source_path: string,
+	primary_line: number,
+	primary_expected_line: string?,
+	primary_title: string,
+	primary_lane: string?,
+	primary_raw_text: string,
+	primary_body: string,
+	entries: { DuplicateConflictEntry },
+}
+
+export type ConflictResolutionResult = {
+	merged_deleted: number,
+	source_reassigned: number,
+	session_links_stripped: number,
+	skipped: number,
+	errors: { string },
+}
+
+export type ScanCommitResult = {
+	src_map: { [string]: task_writeback.SourceTask },
+	source_files_updated: number,
+	invalidated: boolean?,
+	scan_incomplete: boolean?,
+	conflicts: { DuplicateConflict }?,
+	errors: { string },
+}
+
+export type ScanDoneCallback = (res: ScanCommitResult, done_cx: WindowCx?) -> ()
+
+export type CardMutationPatch = {
+	clean_title: string?,
+	expected_clean_title: string?,
+	raw_text: string?,
+	lane: string?,
+	advance_to_doing: boolean?,
+	priority: (string | false)?,
+	expected_priority: (string | false)?,
+	created: (string | false)?,
+	start_date: (string | false)?,
+	scheduled: (string | false)?,
+	due: (string | false)?,
+	recurrence: (string | false)?,
+	on_completion: (string | false)?,
+	auto_start: boolean?,
+	auto_start_time: (string | false)?,
+	tags: { string }?,
+	tags_add: { string }?,
+	tags_remove: { string }?,
+	auto_tag_if_compatible: string?,
+	body: string?,
+	notes: string?,
+	expected_notes: string?,
+	enforce_unique_session_id: boolean?,
+	session_link_upsert: {
+		session_id: string,
+		title: string?,
+		worktree_branch: string?,
+		only_if_existing_untitled: boolean?,
+	}?,
+	session_link_replace: {
+		old_session_id: string,
+		new_session_id: string,
+		title: string?,
+		overwrite_title: boolean?,
+	}?,
+	session_link_remove: string?,
+	worktree_branch_add: string?,
+	worktree_branch_remove: string?,
+	append_missing_note: boolean?,
+}
+
+export type BatchCardMutation = {
+	id_key: string,
+	patch: CardMutationPatch,
+}
+
+export type CreateCardSpec = {
+	lane: string?,
+	clean_title: string?,
+	raw_text: string?,
+	priority: string?,
+	scheduled: string?,
+	due: string?,
+	tags: { string }?,
+	notes: string?,
+	body: string?,
+	session_link_upsert: {
+		session_id: string,
+		title: string?,
+		worktree_branch: string?,
+	}?,
+	worktree_branch_add: string?,
+}
+
+export type DeletedCardSnapshot = {
+	id_key: string,
+	task_label: string,
+	card_title: string,
+	source_path: string,
+	block: task_writeback.RemovedTaskBlock,
+}
+
+export type DeleteCardResult = {
+	ok: boolean,
+	not_found: boolean?,
+	duplicate_blocked: boolean?,
+	task_label: string?,
+	card_title: string?,
+	undo_snapshot: DeletedCardSnapshot?,
+	err: string?,
+}
+
 export type OmpSessionInfo = {
 	session_id: string,
 	title: string?,

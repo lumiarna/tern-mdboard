@@ -942,7 +942,7 @@ test("source_sync mutation hook triggers auto-start immediately and respects dup
 		end
 	end
 
-	orchestrator.wire_board_changed_hooks()
+	source_sync.set_on_tasks_changed(orchestrator.notify_tasks_changed)
 
 	-- 1. 通过 batch_mutate_cards 将 C1 拖到 Today -> 立刻触发自动启动
 	local ok_drag, drag_err = source_sync.batch_mutate_cards(proj, {

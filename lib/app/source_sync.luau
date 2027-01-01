@@ -6,6 +6,7 @@
 -- 3. 建卡直写 `sync.inbox_path`（强制配置门禁 + FM-4 父目录校验）、原子完成收口（`🔁` + `🏁`）与直接删卡；
 -- 4. 聚合导出 `source_clean_done` 与 `source_conflicts` 门面。
 
+local cmd_ports = require("./cmd_ports")
 local config = require("../domain/config")
 local const = require("../domain/const")
 local id_allocator = require("../domain/id_allocator")
@@ -123,111 +124,13 @@ export type SourceSyncCallbacks = {
 	warned_once: { [string]: boolean }?,
 }
 
-export type ScanCommitResult = {
-	src_map: { [string]: task_writeback.SourceTask },
-	source_files_updated: number,
-	invalidated: boolean?,
-	scan_incomplete: boolean?,
-	conflicts: { DuplicateConflict }?,
-	errors: { string },
-}
-
-export type LinkableTaskSummary = {
-	id_key: string,
-	id: string,
-	lane: string,
-	clean_title: string,
-	priority: string?,
-	due: string?,
-	scheduled: string?,
-	start_date: string?,
-	created: string?,
-	tags: { string },
-	session_count: number,
-}
-
-export type CardMutationPatch = {
-	clean_title: string?,
-	expected_clean_title: string?,
-	raw_text: string?,
-	lane: string?,
-	advance_to_doing: boolean?,
-	priority: (string | false)?,
-	expected_priority: (string | false)?,
-	created: (string | false)?,
-	start_date: (string | false)?,
-	scheduled: (string | false)?,
-	due: (string | false)?,
-	recurrence: (string | false)?,
-	on_completion: (string | false)?,
-	auto_start: boolean?,
-	auto_start_time: (string | false)?,
-	tags: { string }?,
-	tags_add: { string }?,
-	tags_remove: { string }?,
-	auto_tag_if_compatible: string?,
-	body: string?,
-	notes: string?,
-	expected_notes: string?,
-	enforce_unique_session_id: boolean?,
-	session_link_upsert: {
-		session_id: string,
-		title: string?,
-		worktree_branch: string?,
-		only_if_existing_untitled: boolean?,
-	}?,
-	session_link_replace: {
-		old_session_id: string,
-		new_session_id: string,
-		title: string?,
-		overwrite_title: boolean?,
-	}?,
-	session_link_remove: string?,
-	worktree_branch_add: string?,
-	worktree_branch_remove: string?,
-	append_missing_note: boolean?,
-}
-
-export type BatchCardMutation = {
-	id_key: string,
-	patch: CardMutationPatch,
-}
-
-export type CreateCardSpec = {
-	lane: string?,
-	clean_title: string?,
-	raw_text: string?,
-	priority: string?,
-	scheduled: string?,
-	due: string?,
-	tags: { string }?,
-	notes: string?,
-	body: string?,
-	session_link_upsert: {
-		session_id: string,
-		title: string?,
-		worktree_branch: string?,
-	}?,
-	worktree_branch_add: string?,
-}
-
-export type DeletedCardSnapshot = {
-	id_key: string,
-	task_label: string,
-	card_title: string,
-	source_path: string,
-	block: task_writeback.RemovedTaskBlock,
-}
-
-export type DeleteCardResult = {
-	ok: boolean,
-	not_found: boolean?,
-	duplicate_blocked: boolean?,
-	task_label: string?,
-	card_title: string?,
-	undo_snapshot: DeletedCardSnapshot?,
-	err: string?,
-}
+export type ScanCommitResult = cmd_ports.ScanCommitResult
+export type LinkableTaskSummary = cmd_ports.LinkableTaskSummary
+export type CardMutationPatch = cmd_ports.CardMutationPatch
+export type BatchCardMutation = cmd_ports.BatchCardMutation
+export type CreateCardSpec = cmd_ports.CreateCardSpec
+export type DeletedCardSnapshot = cmd_ports.DeletedCardSnapshot
+export type DeleteCardResult = cmd_ports.DeleteCardResult
 
 export type RestoreCardResult = {
 	ok: boolean,

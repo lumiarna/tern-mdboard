@@ -1158,30 +1158,6 @@ function sync_host.handle_message(ev: any, _cx: any): any
 		}
 	end
 
-	if op == "batch_mutate_cards" then
-		local updates = data.updates
-		if type(updates) ~= "table" then
-			return { ok = false, err = "invalid batch_mutate_cards args" }
-		end
-		local ok_b, err_b, applied_ids, conflict_ids =
-			source_sync.batch_mutate_cards(proj, updates :: { source_sync.BatchCardMutation }, nil)
-		local updated_tasks: { [string]: task_writeback.SourceTask } = {}
-		for _, aid in ipairs(applied_ids) do
-			local lk = aid:lower()
-			if proj.src_map[lk] ~= nil then
-				updated_tasks[lk] = proj.src_map[lk]
-			end
-		end
-		return {
-			ok = ok_b,
-			err = err_b,
-			applied_ids = applied_ids,
-			conflict_ids = conflict_ids,
-			tasks = updated_tasks,
-			summary = sync_host.build_project_summary(proj),
-		}
-	end
-
 	if op == "create_card" then
 		local spec = data.spec
 		if type(spec) ~= "table" then
@@ -1216,48 +1192,14 @@ function sync_host.handle_message(ev: any, _cx: any): any
 		local id_key = tostring(data.id_key or ""):lower()
 		local cur_rev = project_revs[proj.cfg.pid] or global_rev
 		local known_rev = tonumber(data.known_rev)
-		-- 仅当客户端镜像版本落后或尚未缓存标签集时才构造全量摘要与标签，稳态下保持 O(1) 响应。
+		-- 仅当客户端镜像版本落后时才构造全量摘要，稳态下保持 O(1) 响应。
 		local need_summary = (known_rev == nil or known_rev ~= cur_rev)
-		local need_tags = need_summary or (data.need_tags == true)
 		return {
 			ok = true,
 			src_task = if id_key ~= "" then proj.src_map[id_key] else nil,
-			available_tags = if need_tags then collect_available_tags(proj) else nil,
 			summary = if need_summary then sync_host.build_project_summary(proj) else nil,
 		}
 	end
-
-	if op == "delete_card" then
-		local id_key = tostring(data.id_key or ""):lower()
-		local del_res = source_sync.delete_card(proj, id_key, nil)
-		return {
-			ok = del_res.ok,
-			not_found = del_res.not_found,
-			duplicate_blocked = del_res.duplicate_blocked,
-			task_label = del_res.task_label,
-			card_title = del_res.card_title,
-			err = del_res.err,
-			summary = sync_host.build_project_summary(proj),
-		}
-	end
-
-	if op == "merge_cards" then
-		local source_id_key = tostring(data.source_id_key or ""):lower()
-		local target_id_key = tostring(data.target_id_key or ""):lower()
-		local m_res = source_sync.merge_cards(proj, source_id_key, target_id_key, nil)
-		return {
-			ok = m_res.ok,
-			partial_delete_failed = m_res.partial_delete_failed,
-			callout_blocked = m_res.callout_blocked,
-			duplicate_blocked = m_res.duplicate_blocked,
-			source_label = m_res.source_label,
-			target_label = m_res.target_label,
-			target_card = m_res.target_card,
-			err = m_res.err,
-			summary = sync_host.build_project_summary(proj),
-		}
-	end
-
 
 	if op == "complete_card" then
 		local id_key = tostring(data.id_key or ""):lower()

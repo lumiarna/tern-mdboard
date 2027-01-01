@@ -1,6 +1,7 @@
 --!strict
 -- Layer 3 (COLA app): 外部源笔记重复冲突两阶段修复器（Phase 1 跨文件主项更新 -> Phase 2 副本文件去重/重分配/剥离会话链接）。
 
+local cmd_ports = require("./cmd_ports")
 local const = require("../domain/const")
 local id_allocator = require("../domain/id_allocator")
 local reconcile_duplicates = require("../domain/reconcile_duplicates")
@@ -24,13 +25,7 @@ export type ConflictCallbacks = {
 	on_tasks_changed: ((proj: state.ProjectState, cx: WindowCx?) -> ())?,
 }
 
-export type ConflictResolutionResult = {
-	merged_deleted: number,
-	source_reassigned: number,
-	session_links_stripped: number,
-	skipped: number,
-	errors: { string },
-}
+export type ConflictResolutionResult = cmd_ports.ConflictResolutionResult
 
 type PlannedSourceOp = {
 	conflict: DuplicateConflict,

@@ -320,7 +320,7 @@ test("SM10 Case 4: module require failure transitions to Stalled, pops failure t
 	local sb = create_window_sandbox({
 		start_os_time = 3000,
 		load_step_ms = 2,
-		fail_module = "./lib/app/scanner",
+		fail_module = "./lib/app/cmd_session",
 		fail_error = "synthetic syntax fault",
 	})
 
@@ -331,7 +331,7 @@ test("SM10 Case 4: module require failure transitions to Stalled, pops failure t
 	equal(#sb.toasts, 1, "module load failure popped error toast")
 	equal(sb.toasts[1].level, "error", "module load failure toast level is error")
 	assert(
-		type(sb.toasts[1].detail) == "string" and (sb.toasts[1].detail :: string):find("./lib/app/scanner", 1, true) ~= nil,
+		type(sb.toasts[1].detail) == "string" and (sb.toasts[1].detail :: string):find("./lib/app/cmd_session", 1, true) ~= nil,
 		"failure toast detail names failed module"
 	)
 

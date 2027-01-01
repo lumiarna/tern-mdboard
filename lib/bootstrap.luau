@@ -13,8 +13,6 @@ local omp = require("./infra/agent/omp")
 local board_bridge = require("./adapter/board_bridge")
 local path_util = require("./domain/path_util")
 local paths = require("./infra/fs/paths")
-local scanner = require("./app/scanner")
-local source_sync = require("./app/source_sync")
 local state = require("./domain/state")
 local store = require("./infra/fs/store")
 local sync_client = require("./adapter/sync_client")
@@ -24,71 +22,6 @@ local worktree = require("./infra/worktree/worktree")
 local worktree_index = require("./domain/worktree_index")
 
 local bootstrap = {}
-
-local function refresh_chrome()
-	if tern and tern.chrome and tern.chrome.refresh then
-		pcall(tern.chrome.refresh)
-	end
-end
-
-local function default_timer(ms: number, fn: (cx: WindowCx?) -> ())
-	tern.timer(ms, fn)
-end
-
-local function make_source_sync_runtime(): source_sync.SourceSyncRuntime
-	return {
-		now_ms = function(): number
-			return tern.now()
-		end,
-		timer = default_timer,
-		warn = function(msg: string)
-			if tern and tern.log and tern.log.warn then
-				tern.log.warn(msg)
-			end
-		end,
-		file_exists = function(path: string): boolean
-			local ok, ex = pcall(tern.fs.exists, path)
-			return ok and ex == true
-		end,
-		is_existing_dir = paths.is_existing_dir,
-		read_file = store.read_text,
-		write_markdown = store.write_text_existing_parent,
-		kv_get = store.kv_get,
-		kv_set = store.kv_set,
-		toast = function(level: ToastLevel, title: string, detail: string, cx: WindowCx?)
-			if cx ~= nil then
-				pcall(function()
-					cx:toast(level, title, detail)
-				end)
-			end
-		end,
-	}
-end
-
-local function make_scanner_runtime(sys: system.SystemGateway): scanner.ScannerRuntime
-	return {
-		now_ms = function(): number
-			return tern.now()
-		end,
-		timer = default_timer,
-		fs_exists = function(path: string): boolean
-			return tern.fs.exists(path)
-		end,
-		fs_list = function(path: string): { string }
-			return tern.fs.list(path)
-		end,
-		read_file = store.read_text,
-		warn = function(msg: string)
-			if tern and tern.log and tern.log.warn then
-				tern.log.warn(msg)
-			end
-		end,
-		case_insensitive_fs = sys.case_insensitive_fs,
-		on_state_changed = function(_proj: any?)
-			refresh_chrome()
-		end,
-	}
-end
 
 local function make_cmd_ports(sys: system.SystemGateway): cmd_ports.CmdPorts
 	return {
@@ -233,8 +166,6 @@ function bootstrap.install_runtime_ports()
 	id_allocator.set_storage(store.create_id_allocator_storage())
 	omp.set_platform_gateway(sys)
 	draft.set_default_agent_sessions(omp)
-	source_sync.set_runtime(make_source_sync_runtime())
-	scanner.set_runtime(make_scanner_runtime(sys))
 	command_env.set_app_ports({
 		collect_linked_session_ids = sync_client.collect_linked_session_ids,
 		mutate_card_async = sync_client.mutate_card,

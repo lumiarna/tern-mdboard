@@ -6,9 +6,12 @@ local shim = require("./tern_shim")
 
 tern = shim
 
--- 测试组合根：复用生产端口装配入口，确保单测与运行时使用同一套 Gateway 契约（单测可随时替换为纯内存 Fake）。
+-- 测试组合根：复用生产端口装配入口，确保单测与运行时使用同一套 Gateway 契约（单测可随时替换为纯内存 Fake）；
+-- 离线单测额外装配 Host-only 同步引擎 runtime 与 `sync_client` 本地直通回退（生产 Window VM 永不加载）。
 local bootstrap = require("../lib/bootstrap")
 bootstrap.install_runtime_ports()
+local local_sync_fallback = require("./local_sync_fallback")
+local_sync_fallback.install()
 
 local target = process.args[1]
 if not target or target == "" then

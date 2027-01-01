@@ -1,6 +1,6 @@
 --!strict
 -- Layer 4 (COLA adapter): 窗口生命周期编排器（`lib/adapter/orchestrator.luau`）。
--- 负责项目注册、定时 `scanner`（SM04）、标题自愈（SM05）、
+-- 负责项目注册、Host 轻量 KV 轮询与 RPC 同步触发（SM04）、草稿恢复（SM05）、
 -- Worktree 合入重载恢复（SM06）及窗口事件分发（SM07）；运行期 Infra 端口装配位于 `lib/bootstrap.luau`。
 
 local cmd_auto_start = require("../app/cmd_auto_start")
@@ -11,8 +11,6 @@ local const = require("../domain/const")
 local draft = require("../app/draft")
 local board_bridge = require("./board_bridge")
 local path_util = require("../domain/path_util")
-local scanner = require("../app/scanner")
-local source_sync = require("../app/source_sync")
 local state = require("../domain/state")
 local status = require("../domain/status")
 local sync_client = require("./sync_client")
@@ -20,22 +18,6 @@ local text = require("../domain/text")
 local worktree_index = require("../domain/worktree_index")
 
 local orchestrator = {}
-
-export type HealUntitledLinksDeps = {
-	fs_list: ((string) -> { string })?,
-	fs_read: ((string, number?) -> string)?,
-	process_run: cmd_ports.ProcessRunFn?,
-	json_decode: ((string) -> any)?,
-	now_ms: (() -> number)?,
-	timer: ((ms: number, fn: (cx: WindowCx?) -> ()) -> ())?,
-	slice_io: boolean?,
-	mutate_card: ((
-		proj: state.ProjectState,
-		id_key: string,
-		patch: source_sync.CardMutationPatch,
-		cx: WindowCx?
-	) -> (boolean, string?))?,
-}
 
 export type PendingMergeSweepDeps = {
 	kv_get: ((string) -> any)?,
@@ -514,149 +496,6 @@ function orchestrator.resolve_active_project(cx: WindowCx): state.ProjectState?
 	)
 end
 
-local HEAL_MUTATIONS_PER_SLICE = 5
-
-type TitleHealUpdate = {
-	id_key: string,
-	session_id: string,
-	title: string,
-	worktree_branch: string?,
-}
-
-local function heal_default_timer(ms: number, fn: (cx: WindowCx?) -> ())
-	tern.timer(ms, fn)
-end
-
-local function apply_title_heal_updates_sliced(
-	proj: state.ProjectState,
-	updates: { TitleHealUpdate },
-	initial_cx: WindowCx?,
-	mutate_fn: (state.ProjectState, string, source_sync.CardMutationPatch, WindowCx?) -> (boolean, string?),
-	now_fn: () -> number,
-	timer_fn: (ms: number, fn: (cx: WindowCx?) -> ()) -> ()
-)
-	local next_idx = 1
-	local function apply_slice(slice_cx: WindowCx?)
-		local slice_start = now_fn()
-		local applied = 0
-		while next_idx <= #updates do
-			local u = updates[next_idx]
-			next_idx += 1
-			mutate_fn(proj, u.id_key, {
-				session_link_upsert = {
-					session_id = u.session_id,
-					title = u.title,
-					worktree_branch = u.worktree_branch,
-					only_if_existing_untitled = true,
-				},
-			}, slice_cx)
-			applied += 1
-			if
-				next_idx <= #updates
-				and (applied >= HEAL_MUTATIONS_PER_SLICE or (now_fn() - slice_start) >= const.SLICE_MS)
-			then
-				timer_fn(const.YIELD_MS, apply_slice)
-				return
-			end
-		end
-	end
-	apply_slice(initial_cx)
-end
-
-function orchestrator.heal_untitled_links_for_project(
-	proj: state.ProjectState,
-	cx: WindowCx?,
-	custom_deps: HealUntitledLinksDeps?
-)
-	local is_prod = (custom_deps == nil)
-	if is_prod and is_timer_hook_paused() then
-		return
-	end
-	local fs_list_fn = if custom_deps and custom_deps.fs_list then custom_deps.fs_list else tern.fs.list
-	local fs_read_fn = if custom_deps and custom_deps.fs_read then custom_deps.fs_read else tern.fs.read
-	local proc_run: cmd_ports.ProcessRunFn? = if custom_deps and custom_deps.process_run ~= nil
-		then custom_deps.process_run
-		else (tern.process.run :: any)
-	local json_decode_fn = if custom_deps and custom_deps.json_decode then custom_deps.json_decode else tern.json.decode
-	local now_fn = if custom_deps and custom_deps.now_ms then custom_deps.now_ms else tern.now
-	local base_timer_fn = if custom_deps and custom_deps.timer then custom_deps.timer else heal_default_timer
-	local mutate_fn = if custom_deps and custom_deps.mutate_card then custom_deps.mutate_card else source_sync.mutate_card
-	local slice_io = is_prod or (custom_deps ~= nil and custom_deps.slice_io == true)
-
-	-- 纯内存预检：无待自愈链接时零磁盘 I/O 直接返回，避免每次扫描无条件读取 `.git/worktrees`。
-	if not source_sync.has_pending_untitled_links(proj, if is_prod then now_fn() else 0, is_prod) then
-		return
-	end
-
-	local timer_fn = if is_prod
-		then function(ms: number, fn: (slice_cx: WindowCx?) -> ())
-			base_timer_fn(ms, function(slice_cx: WindowCx?)
-				run_timed_op("heal_untitled_links", proj.cfg.name, proj.cfg.pid, "source_notes", function()
-					fn(slice_cx)
-				end)
-			end)
-		end
-		else base_timer_fn
-
-	local entry_start_ms = if slice_io then now_fn() else 0
-	local agent_port = cmd_ports.agent()
-	local known_wts: { worktree_index.WorktreeEntry } = worktree_index.list_for_base(state.worktree_index, proj.cfg.agent_cwd)
-	if is_prod then
-		local ok_w, wt_port = pcall(cmd_ports.worktree)
-		if ok_w and wt_port ~= nil and wt_port.list_repo_worktrees ~= nil then
-			local fs_exists_fn = if tern and tern.fs then tern.fs.exists else nil
-			local ok_l, fresh_wts =
-				pcall(wt_port.list_repo_worktrees, proj.cfg.agent_cwd, fs_list_fn, fs_read_fn, fs_exists_fn)
-			if ok_l and type(fresh_wts) == "table" and #fresh_wts > 0 then
-				worktree_index.replace_for_main(state.worktree_index, fresh_wts[1].main_root, fresh_wts)
-				known_wts = fresh_wts
-			end
-		end
-	end
-
-	local function start_source_heal(start_cx: WindowCx?)
-		source_sync.heal_untitled_links_for_project(proj, {
-			home = cmd_ports.host().cached_home(),
-			fs_list = fs_list_fn,
-			fs_read = fs_read_fn,
-			process_run = proc_run,
-			json_decode = json_decode_fn,
-			now_ms = now_fn,
-			resolve_jsonl_paths_batch = agent_port.resolve_jsonl_paths_batch :: any,
-			resolve_jsonl_paths_batch_async = if slice_io then (agent_port.resolve_jsonl_paths_batch_async :: any) else nil,
-			known_worktrees = known_wts,
-			read_first_line_titles_batch = function(paths_list: { string }, pr: any, fr: any, jd: any, init_cx: any, on_done: any)
-				agent_port.read_first_line_titles_batch(
-					paths_list,
-					pr,
-					fr,
-					jd,
-					init_cx,
-					on_done,
-					if slice_io then timer_fn else nil,
-					if slice_io then now_fn else nil,
-					const.SLICE_MS,
-					const.YIELD_MS
-				)
-			end,
-			apply_updates = function(updates, heal_cx)
-				apply_title_heal_updates_sliced(proj, updates, heal_cx :: WindowCx?, mutate_fn, now_fn, timer_fn)
-			end,
-			cx = start_cx,
-			use_miss_cooldown = is_prod,
-			timer = if slice_io then timer_fn else nil,
-			slice_budget_ms = const.SLICE_MS,
-			yield_ms = const.YIELD_MS,
-			should_abort = if is_prod then is_timer_hook_paused else nil,
-		})
-	end
-
-	if is_prod and (now_fn() - entry_start_ms) >= math.floor(const.SLICE_MS / 2) then
-		timer_fn(const.YIELD_MS, start_source_heal)
-		return
-	end
-	start_source_heal(cx)
-end
 
 -- ============================================================================
 -- SM04 定时扫描调度与 Host KV 轻轮询
@@ -823,12 +662,12 @@ end
 function orchestrator.run_project_scan(
 	proj: state.ProjectState,
 	cx: WindowCx?,
-	on_done: scanner.ScanDoneCallback?
+	on_done: cmd_ports.ScanDoneCallback?
 )
 	if sync_client.is_host_engine_active(cx) then
 		state.set_scanner_state(proj, "Walking")
 		refresh_chrome()
-		sync_client.sync_now(proj, cx, function(res: source_sync.ScanCommitResult, done_cx: WindowCx?)
+		sync_client.sync_now(proj, cx, function(res: cmd_ports.ScanCommitResult, done_cx: WindowCx?)
 			refresh_chrome()
 			if on_done then
 				on_done(res, done_cx)
@@ -836,8 +675,6 @@ function orchestrator.run_project_scan(
 		end)
 		return
 	end
-	-- 若 `timer` hook 正被宿主暂停冷却，不要启动会依赖 `tern.timer` 续片的扫描（否则状态栏会卡死在“同步中…”），
-	-- 改为登记待补扫请求与回调，待冷却恢复后由后台恢复队列自动执行。
 	if is_timer_hook_paused() then
 		proj.rescan_requested = true
 		proj.rescan_callbacks = proj.rescan_callbacks or {}
@@ -862,24 +699,22 @@ function orchestrator.run_project_scan(
 	if not config.can_scan(proj.cfg) then
 		if on_done then
 			on_done({
+				source_files_updated = 0,
 				src_map = proj.src_map,
-				duplicate_keys = proj.duplicate_keys,
 				conflicts = {},
 				scan_incomplete = false,
-				assigned_ids = 0,
 				errors = { proj.cfg.scan_paths_error or proj.cfg.config_error or "Missing scan targets" },
 			}, cx)
 		end
 		return
 	end
-	scanner.run(proj, cx, on_done, function(p, res, done_cx)
-		cmd_auto_start.scan_and_enqueue(p, res, done_cx)
-		-- 将无标题会话链接自愈推迟到独立时间片，避免紧随全量扫描同帧执行 fs.list + 进程派生触碰 50ms 预算
-		default_timer(const.YIELD_MS, function(heal_cx: WindowCx?)
-			run_timed_op("heal_untitled_links", p.cfg.name, p.cfg.pid, "source_notes", function()
-				orchestrator.heal_untitled_links_for_project(p, heal_cx)
-			end)
-		end)
+	-- 离线回退路径不提前置 `"Walking"`，由 `scanner.run` 内部单活守卫推进与复位状态
+	sync_client.sync_now(proj, cx, function(res: cmd_ports.ScanCommitResult, done_cx: WindowCx?)
+		refresh_chrome()
+		cmd_auto_start.scan_and_enqueue(proj, res, done_cx)
+		if on_done then
+			on_done(res, done_cx)
+		end
 	end)
 end
 
@@ -1491,7 +1326,6 @@ function orchestrator.on_budget(
 		for _, proj in pairs(state.projects_by_pid) do
 			-- 若暂停期间存在滞留的扫描状态，先复位为 Idle 并保留回调，防止永久卡在“同步中…”
 			if affects_timer and state.is_scanning(proj) then
-				scanner.cancel_active_scan(proj)
 				state.set_scanner_state(proj, "Idle")
 			end
 			if not state.is_scanning(proj) and (proj.rescan_requested or #(proj.rescan_callbacks or {}) > 0) then
@@ -1532,7 +1366,6 @@ function orchestrator.on_budget(
 		timer_hook_paused = true
 		timer_paused_until_ms = now_ms + (if paused_ms > 0 then paused_ms else 5000)
 		cancel_inflight_revalidate_timer()
-		source_sync.cancel_active_heal()
 		if blame ~= nil and blame.op == "revalidate_panes" then
 			revalidate_pending = true
 			if cx ~= nil and revalidate_pending_cx == nil then
@@ -1543,9 +1376,9 @@ function orchestrator.on_budget(
 
 	local has_pending_recovery = false
 	for _, proj in pairs(state.projects_by_pid) do
-		local cancelled = scanner.cancel_active_scan(proj)
+		local was_scanning = state.is_scanning(proj)
 		state.set_scanner_state(proj, "Idle")
-		if cancelled or proj.rescan_requested or #(proj.rescan_callbacks or {}) > 0 then
+		if was_scanning or proj.rescan_requested or #(proj.rescan_callbacks or {}) > 0 then
 			has_pending_recovery = true
 		end
 	end
@@ -1815,30 +1648,22 @@ end
 -- 启动入口 `start()`
 -- ============================================================================
 
-local function wire_board_changed_revalidation()
-	reset_revalidate_schedule()
-	source_sync.set_on_tasks_changed(function(proj: state.ProjectState, changed_cx: WindowCx?)
-		-- 源任务发生变更后即时触发 `⚡` 自动启动检查，并异步复验已关联 Agent Pane。
-		cmd_auto_start.scan_and_enqueue(proj, nil, changed_cx)
-		revalidate_pending = true
-		if changed_cx ~= nil then
-			revalidate_pending_cx = changed_cx
+-- 源任务发生变更后即时触发 `⚡` 自动启动检查，并异步复验已关联 Agent Pane。
+function orchestrator.notify_tasks_changed(proj: state.ProjectState, changed_cx: WindowCx?)
+	cmd_auto_start.scan_and_enqueue(proj, nil, changed_cx)
+	revalidate_pending = true
+	if changed_cx ~= nil then
+		revalidate_pending_cx = changed_cx
+	end
+	local proj_name = if proj and proj.cfg then proj.cfg.name else nil
+	if proj_name and proj_name ~= "" then
+		if revalidate_trigger_proj == nil then
+			revalidate_trigger_proj = proj_name
+		elseif revalidate_trigger_proj ~= proj_name then
+			revalidate_trigger_proj = "多项目"
 		end
-		local proj_name = if proj and proj.cfg then proj.cfg.name else nil
-		if proj_name and proj_name ~= "" then
-			if revalidate_trigger_proj == nil then
-				revalidate_trigger_proj = proj_name
-			elseif revalidate_trigger_proj ~= proj_name then
-				revalidate_trigger_proj = "多项目"
-			end
-		end
-		schedule_revalidate_panes(nil)
-	end)
-end
-
--- 供单元测试显式挂载与运行期一致的 `on_tasks_changed` 钩子。
-function orchestrator.wire_board_changed_hooks()
-	wire_board_changed_revalidation()
+	end
+	schedule_revalidate_panes(nil)
 end
 
 local function register_status_bar_formatter()
@@ -1928,7 +1753,7 @@ function orchestrator.start(cx: WindowCx?, early_exits: { ProcessExitEvent }?)
 		publish_agent_states = board_bridge.publish_agent_states,
 		draft_manager = get_draft_manager(),
 	})
-	wire_board_changed_revalidation()
+	reset_revalidate_schedule()
 	register_status_bar_formatter()
 	if tern and tern.route and tern.route.link then
 		tern.route.link(function(link: LinkRequest, link_cx: WindowCx): RouteDecision?

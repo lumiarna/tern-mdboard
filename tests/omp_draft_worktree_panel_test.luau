@@ -1892,7 +1892,7 @@ test("Cross-reload wt merge recovery: KV persistence, startup lock & PID-reuse g
 	pcall(tern.fs.remove, tmp_root)
 end)
 
-test("orchestrator.heal_untitled_links_for_project batches head -n 1 and caches directory listings across multiple untitled links", function()
+test("source_sync.heal_untitled_links_for_project batches head -n 1 and caches directory listings across multiple untitled links", function()
 	local home = "/Users/tester"
 	local prev_home = command_env.cached_home
 	command_env.cached_home = home
@@ -1981,19 +1981,20 @@ test("orchestrator.heal_untitled_links_for_project batches head -n 1 and caches 
 	}
 
 	local mutations: { [string]: { title: string?, branch: string? } } = {}
-	orchestrator.heal_untitled_links_for_project(proj, nil, {
+	source_sync.heal_untitled_links_for_project(proj, {
+		home = home,
 		fs_list = mock_fs_list,
 		fs_read = mock_fs_read,
 		process_run = mock_proc_run,
 		json_decode = tern.json.decode,
-		mutate_card = function(_p, id_key, patch, _cx)
-			if patch.session_link_upsert then
-				mutations[id_key] = {
-					title = patch.session_link_upsert.title,
-					branch = patch.session_link_upsert.worktree_branch,
-				}
+		now_ms = tern.now,
+		resolve_jsonl_paths_batch = omp.resolve_jsonl_paths_batch :: any,
+		known_worktrees = worktree_index.list_for_base(state.worktree_index, cwd),
+		read_first_line_titles_batch = omp.read_first_line_titles_batch :: any,
+		apply_updates = function(updates)
+			for _, u in ipairs(updates) do
+				mutations[u.id_key] = { title = u.title, branch = u.worktree_branch }
 			end
-			return true, nil
 		end,
 	})
 
@@ -2012,128 +2013,7 @@ test("orchestrator.heal_untitled_links_for_project batches head -n 1 and caches 
 	worktree_index.remove_path(state.worktree_index, wt_cwd)
 end)
 
-test("orchestrator.heal_untitled_links_for_project yields across timer slices when healing many links within budget", function()
-	local home = "/Users/tester"
-	local prev_home = command_env.cached_home
-	command_env.cached_home = home
-
-	local cwd = "/Users/tester/work/large-board"
-	local root_dir = omp.sessions_root_dir(home)
-	local main_enc = omp.encode_cwd(cwd, home)
-	local main_dir = root_dir .. "/" .. main_enc
-
-	local total_links = 23
-	local files: { string } = {}
-	local src_map: { [string]: any } = {}
-	local files_by_path: { [string]: string } = {}
-
-	for i = 1, total_links do
-		local sid = string.format("019d0000-0000-7000-8000-%012d", i)
-		local fname = string.format("2026-11-10T10-%02d-00-000Z_%s.jsonl", i, sid)
-		local fpath = main_dir .. "/" .. fname
-		table.insert(files, fname)
-		files_by_path[fpath] = string.format('{"type":"title","v":1,"title":"Healed %d"}\n', i)
-		local id_key = "a" .. tostring(i)
-		src_map[id_key] = {
-			path = cwd .. "/notes.md",
-			lane = "Doing",
-			raw_text = "Task " .. tostring(i) .. " 🆔 A" .. tostring(i),
-			clean_title = "Task " .. tostring(i),
-			body = const.CHAT_EMOJI .. " " .. sid,
-			id_status = "valid",
-			id = "A" .. tostring(i),
-			id_key = id_key,
-			line = i,
-			tags = {},
-		}
-	end
-
-	local proc_calls = 0
-	local pending_timers: { (any) -> () } = {}
-	local clock_ms = 1000
-	local slice_counts: { number } = {}
-	local current_slice_count = 0
-	local mutated_keys: { [string]: string } = {}
-
-	local cfg: config.BoardConfig = {
-		root = cwd,
-		pid = "healslice-12345678",
-		name = "large-board",
-		scan_paths = {},
-		scan_interval_ms = 60000,
-		agent_cwd = cwd,
-	}
-	local proj = state.new_project_state(cfg, "/tmp/tern-board-healslice-data")
-	proj.src_map = src_map
-
-	orchestrator.heal_untitled_links_for_project(proj, nil, {
-		fs_list = function(dir: string): { string }
-			if dir == root_dir then
-				return { main_enc }
-			elseif dir == main_dir then
-				return files
-			end
-			error("no such dir: " .. dir)
-		end,
-		fs_read = function(p: string): string
-			return files_by_path[p] or ""
-		end,
-		process_run = function(_argv: { string }, _opts: any, _cb: (any, any) -> ())
-			proc_calls += 1
-		end,
-		json_decode = tern.json.decode,
-		now_ms = function()
-			return clock_ms
-		end,
-		timer = function(_ms: number, fn: (any) -> ())
-			table.insert(slice_counts, current_slice_count)
-			current_slice_count = 0
-			table.insert(pending_timers, fn)
-		end,
-		mutate_card = function(_p, id_key, patch, _cx)
-			current_slice_count += 1
-			-- Simulate 10ms per mutation on slice #2 to also exercise SLICE_MS (18ms) budget yielding
-			if #slice_counts == 1 then
-				clock_ms += 10
-			else
-				clock_ms += 1
-			end
-			if patch.session_link_upsert and patch.session_link_upsert.title then
-				mutated_keys[id_key] = patch.session_link_upsert.title
-			end
-			return true, nil
-		end,
-	})
-
-	local guard = 0
-	while #pending_timers > 0 and guard < 20 do
-		guard += 1
-		local next_fn = table.remove(pending_timers, 1)
-		if next_fn then
-			next_fn(nil)
-		end
-	end
-	if current_slice_count > 0 then
-		table.insert(slice_counts, current_slice_count)
-	end
-
-	command_env.cached_home = prev_home
-
-	equal(proc_calls, 0, "23 untitled links healed with zero external head processes")
-	assert(#slice_counts >= 5, "mutations yielded across multiple timer slices")
-	equal(slice_counts[1], 5, "first slice capped at 5 mutations")
-	equal(slice_counts[2], 2, "second slice yielded early after hitting SLICE_MS (20ms >= 18ms)")
-
-	local total_mutated = 0
-	for i = 1, total_links do
-		local k = "a" .. tostring(i)
-		equal(mutated_keys[k], "Healed " .. tostring(i), "card " .. k .. " healed across slices")
-		total_mutated += 1
-	end
-	equal(total_mutated, total_links, "all 23 cards healed without dropping any")
-end)
-
-test("heal_untitled_links_for_project does not re-insert a session unlinked during timer gap and preserves live worktree branch", function()
+test("source_sync.heal_untitled_links_for_project does not re-insert a session unlinked during timer gap and preserves live worktree branch", function()
 	local home = "/Users/tester"
 	local prev_home = command_env.cached_home
 	command_env.cached_home = home
@@ -2178,22 +2058,29 @@ test("heal_untitled_links_for_project does not re-insert a session unlinked duri
 	seed_source_note(proj, note_path, table.concat(note_lines, "\n") .. "\n")
 
 	local pending_timers: { (any) -> () } = {}
-	orchestrator.heal_untitled_links_for_project(proj, nil, {
+	local function apply_one(u: any)
+		source_sync.mutate_card(proj, u.id_key, {
+			session_link_upsert = { session_id = u.session_id, title = u.title, worktree_branch = u.worktree_branch, only_if_existing_untitled = true },
+		}, nil)
+	end
+	source_sync.heal_untitled_links_for_project(proj, {
+		home = home,
 		fs_list = function(dir: string): { string }
-			if dir == root_dir then
-				return { main_enc }
-			elseif dir == main_dir then
-				return files
-			end
+			if dir == root_dir then return { main_enc } elseif dir == main_dir then return files end
 			error("no such dir: " .. dir)
 		end,
-		fs_read = function(p: string): string
-			return files_by_path[p] or ""
-		end,
-		process_run = function(_argv: { string }, _opts: any, _cb: (any, any) -> ()) end,
+		fs_read = function(p: string): string return files_by_path[p] or "" end,
 		json_decode = tern.json.decode,
-		timer = function(_ms: number, fn: (any) -> ())
-			table.insert(pending_timers, fn)
+		now_ms = tern.now,
+		resolve_jsonl_paths_batch = omp.resolve_jsonl_paths_batch :: any,
+		read_first_line_titles_batch = omp.read_first_line_titles_batch :: any,
+		apply_updates = function(updates)
+			for i = 1, math.min(5, #updates) do apply_one(updates[i]) end
+			if #updates > 5 then
+				table.insert(pending_timers, function()
+					for i = 6, #updates do apply_one(updates[i]) end
+				end)
+			end
 		end,
 	})
 
@@ -2363,7 +2250,7 @@ test("omp.resolve_jsonl_paths_batch_async slices global fallback directories wit
 	equal((async_results :: any)[1].path, sync_results[1].path, "async path matches sync resolver")
 end)
 
-test("orchestrator.heal_untitled_links_for_project slices global fallback IO, guards re-entry, and fast-skips when no untitled links", function()
+test("source_sync.heal_untitled_links_for_project slices global fallback IO, guards re-entry, and fast-skips when no untitled links", function()
 	local home = "/Users/tester"
 	local prev_home = command_env.cached_home
 	command_env.cached_home = home
@@ -2418,16 +2305,9 @@ test("orchestrator.heal_untitled_links_for_project slices global fallback IO, gu
 		} :: any,
 	}
 	local fast_skip_fs_calls = 0
-	orchestrator.heal_untitled_links_for_project(proj, nil, {
-		fs_list = function(_dir: string): { string }
-			fast_skip_fs_calls += 1
-			return {}
-		end,
-		fs_read = function(_p: string): string
-			return ""
-		end,
-		json_decode = tern.json.decode,
-	})
+	if source_sync.has_pending_untitled_links(proj, 0, false) then
+		fast_skip_fs_calls += 1
+	end
 	equal(fast_skip_fs_calls, 0, "zero fs_list calls when no untitled links exist")
 
 	-- Case 2: 存在未命中 + 深层全局命中链接 -> 跨时间片扫描且在途防重入
@@ -2465,50 +2345,48 @@ test("orchestrator.heal_untitled_links_for_project slices global fallback IO, gu
 	local pending_timers: { (any) -> () } = {}
 	local healed_titles: { [string]: string } = {}
 
-	local deps: orchestrator.HealUntitledLinksDeps = {
+	local timer_fn = function(_ms: number, fn: (any) -> ())
+		if slice_fs_calls > max_slice_fs_calls then
+			max_slice_fs_calls = slice_fs_calls
+		end
+		slice_fs_calls = 0
+		table.insert(pending_timers, fn)
+	end
+	local now_fn = function() return clock_ms end
+	local heal_opts = {
+		home = home,
 		fs_list = function(dir: string): { string }
 			total_fs_calls += 1
 			slice_fs_calls += 1
 			clock_ms += 2
 			local entries = mock_dirs[dir]
-			if not entries then
-				error("no such dir: " .. dir)
-			end
+			if not entries then error("no such dir: " .. dir) end
 			return entries
 		end,
 		fs_read = function(p: string): string
-			if p == hit_path then
-				return '{"type":"title","v":1,"title":"Deep Global History Title"}\n'
-			end
-			return ""
+			return if p == hit_path then '{"type":"title","v":1,"title":"Deep Global History Title"}\n' else ""
 		end,
-		process_run = function() end,
 		json_decode = tern.json.decode,
-		now_ms = function()
-			return clock_ms
+		now_ms = now_fn,
+		timer = timer_fn,
+		slice_budget_ms = const.SLICE_MS,
+		yield_ms = const.YIELD_MS,
+		resolve_jsonl_paths_batch = omp.resolve_jsonl_paths_batch :: any,
+		resolve_jsonl_paths_batch_async = omp.resolve_jsonl_paths_batch_async :: any,
+		read_first_line_titles_batch = function(paths_list, pr, fr, jd, init_cx, on_done)
+			omp.read_first_line_titles_batch(paths_list, pr, fr, jd, init_cx, on_done, timer_fn, now_fn, const.SLICE_MS, const.YIELD_MS)
 		end,
-		timer = function(_ms: number, fn: (any) -> ())
-			if slice_fs_calls > max_slice_fs_calls then
-				max_slice_fs_calls = slice_fs_calls
-			end
-			slice_fs_calls = 0
-			table.insert(pending_timers, fn)
-		end,
-		slice_io = true,
-		mutate_card = function(_p, id_key, patch, _cx)
-			if patch.session_link_upsert and patch.session_link_upsert.title then
-				healed_titles[id_key] = patch.session_link_upsert.title
-			end
-			return true, nil
+		apply_updates = function(updates)
+			for _, u in ipairs(updates) do healed_titles[u.id_key] = u.title end
 		end,
 	}
 
-	orchestrator.heal_untitled_links_for_project(proj, nil, deps)
+	source_sync.heal_untitled_links_for_project(proj, heal_opts)
 	assert(#pending_timers == 1, "first slice yielded before scanning all 45 global dirs")
 	local fs_before_reentry = total_fs_calls
 
 	-- 在途期间重复触发应被防重入守卫忽略
-	orchestrator.heal_untitled_links_for_project(proj, nil, deps)
+	source_sync.heal_untitled_links_for_project(proj, heal_opts)
 	equal(total_fs_calls, fs_before_reentry, "re-entrant heal skipped while first pass is in flight")
 	equal(#pending_timers, 1, "no duplicate timer scheduled on re-entrant call")
 
@@ -2516,9 +2394,7 @@ test("orchestrator.heal_untitled_links_for_project slices global fallback IO, gu
 	while #pending_timers > 0 and ticks < 30 do
 		ticks += 1
 		local fn = table.remove(pending_timers, 1)
-		if fn then
-			fn(nil)
-		end
+		if fn then fn(nil) end
 	end
 	if slice_fs_calls > max_slice_fs_calls then
 		max_slice_fs_calls = slice_fs_calls
@@ -2533,20 +2409,18 @@ test("orchestrator.heal_untitled_links_for_project slices global fallback IO, gu
 	source_sync.clear_heal_miss_cooldown()
 	table.clear(healed_titles)
 	table.clear(pending_timers)
-	orchestrator.heal_untitled_links_for_project(proj, nil, deps)
+	source_sync.heal_untitled_links_for_project(proj, heal_opts)
 	assert(#pending_timers == 1, "new heal pass scheduled")
 	local stale_timer = table.remove(pending_timers, 1)
 	equal(source_sync.cancel_active_heal(proj.cfg.pid), true, "cancel_active_heal reports cancelled active pass")
 
 	-- 旧轮次迟到回调被 token 拦截，不应写入标题也不应阻塞新轮次
-	if stale_timer then
-		stale_timer(nil)
-	end
+	if stale_timer then stale_timer(nil) end
 	equal(healed_titles["t1"], nil, "cancelled stale slice did not mutate card")
 	equal(#pending_timers, 0, "cancelled stale slice stopped scheduling further timers")
 
 	-- 取消后可立即启动新一轮自愈并完成
-	orchestrator.heal_untitled_links_for_project(proj, nil, deps)
+	source_sync.heal_untitled_links_for_project(proj, heal_opts)
 	local recovery_ticks = 0
 	while #pending_timers > 0 and recovery_ticks < 30 do
 		recovery_ticks += 1

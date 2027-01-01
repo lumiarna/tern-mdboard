@@ -4,7 +4,6 @@
 local cmd_ports = require("./cmd_ports")
 local cmd_session = require("./cmd_session")
 local config = require("../domain/config")
-local source_sync = require("./source_sync")
 local state = require("../domain/state")
 local status = require("../domain/status")
 local task_body = require("../domain/task_body")

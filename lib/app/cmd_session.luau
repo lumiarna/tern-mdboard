@@ -5,7 +5,6 @@ local cmd_ports = require("./cmd_ports")
 local config = require("../domain/config")
 local const = require("../domain/const")
 local path_util = require("../domain/path_util")
-local source_sync = require("./source_sync")
 local state = require("../domain/state")
 local status = require("../domain/status")
 local task_body = require("../domain/task_body")
@@ -545,7 +544,7 @@ function cmd_session.inspect_omp_pane_and_link_task(
 						end
 
 						local clean_stitle = if found_title then text.trim((found_title:gsub("[\r\n]+", " "))) else ""
-						local patch: source_sync.CardMutationPatch = {
+						local patch: cmd_ports.CardMutationPatch = {
 							advance_to_doing = true,
 							enforce_unique_session_id = true,
 							auto_tag_if_compatible = match_info.auto_tag,

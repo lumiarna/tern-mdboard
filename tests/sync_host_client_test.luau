@@ -1,7 +1,7 @@
 --!strict
 -- Host 内存权威直写同步引擎（`sync_host`）<-> Window RPC 客户端（`sync_client`）端到端测试：
 -- 1. 同 Host VM 内存直连端口（快照、订阅通知、单卡/批量直写、CAS 冲突、删卡、手动触发扫描）；
--- 2. 双 VM 隔离 JSON-RPC（`register_project` / `sync_now` / `get_card_detail` / `create_card` / `mutate_card` / `batch_mutate_cards` / `delete_card`）与 `KV_SYNC_STATE` 紧凑摘要；
+-- 2. 双 VM 隔离 JSON-RPC（`register_project` / `sync_now` / `get_card_detail` / `create_card` / `mutate_card` / `complete_card`）与 `KV_SYNC_STATE` 紧凑摘要；
 
 local bootstrap = require("../lib/bootstrap")
 local cmd_ports = require("../lib/app/cmd_ports")
@@ -10,6 +10,7 @@ local commands = require("../lib/adapter/commands")
 local config = require("../lib/domain/config")
 local const = require("../lib/domain/const")
 local id_allocator = require("../lib/domain/id_allocator")
+local local_sync_fallback = require("./local_sync_fallback")
 local omp = require("../lib/infra/agent/omp")
 local orchestrator = require("../lib/adapter/orchestrator")
 local path_util = require("../lib/domain/path_util")
@@ -360,6 +361,7 @@ local function make_dual_vm_env(cfg_json: string, extra_files: { [string]: strin
 		tern.kv.get = saved_kv_get
 		tern.kv.set = saved_kv_set
 		bootstrap.install_runtime_ports()
+		local_sync_fallback.install()
 	end
 
 	return {
@@ -601,7 +603,7 @@ test("E2E JSON-RPC: register_project + sync_now + get_card_detail updates KV_SYN
 		assert(auto_cards ~= nil and #auto_cards == 1, "auto_start candidate projected to Window mirror")
 		assert_eq(auto_cards[1].id_key, "tb-002", "auto_start card id_key")
 
-		-- 验证 get_card_detail 拉取完整 SourceTask 与 available_tags
+		-- 验证 get_card_detail 拉取完整 SourceTask
 		local detail_task: any = nil
 		env.run_in_window(function()
 			sync_client.get_card_detail(win_proj, "tb-001", nil, function(src_task)
@@ -611,10 +613,8 @@ test("E2E JSON-RPC: register_project + sync_now + get_card_detail updates KV_SYN
 		assert(detail_task ~= nil, "get_card_detail returned SourceTask")
 		assert_eq(detail_task.clean_title, "Ship host sync engine", "detail clean_title")
 		assert_eq(detail_task.path, "/mock/proj/notes/Tasks.md", "detail source path")
-		local cached_tags = sync_client.get_cached_available_tags(win_proj)
-		assert(cached_tags ~= nil and #cached_tags == 2, "get_card_detail cached available_tags")
 
-		-- 稳态下再次请求 get_card_detail（known_rev 命中且已缓存标签）应跳过全量 summary 与 available_tags 构造
+		-- 稳态下再次请求 get_card_detail（known_rev 命中）应跳过全量 summary 构造
 		local fast_reply: any = nil
 		env.run_in_host(function()
 			fast_reply = sync_host.handle_message({
@@ -625,14 +625,12 @@ test("E2E JSON-RPC: register_project + sync_now + get_card_detail updates KV_SYN
 					root = win_proj.cfg.root,
 					id_key = "tb-001",
 					known_rev = kv_summary.rev,
-					need_tags = false,
 				},
 			}, nil)
 		end)
 		assert(type(fast_reply) == "table" and fast_reply.ok == true, "fast get_card_detail succeeded")
 		assert(fast_reply.src_task ~= nil and fast_reply.src_task.id_key == "tb-001", "fast get_card_detail returned src_task")
 		assert_eq(fast_reply.summary, nil, "fast get_card_detail skipped redundant summary build")
-		assert_eq(fast_reply.available_tags, nil, "fast get_card_detail skipped redundant tag scan")
 	end)
 	env.cleanup()
 	if not ok_run then
@@ -641,7 +639,7 @@ test("E2E JSON-RPC: register_project + sync_now + get_card_detail updates KV_SYN
 end)
 
 -- ============================================================================
--- 用例 3：Window RPC 单写者直写（create / mutate / batch_mutate / delete）+ 脏缓冲保护 + inbox_path 门禁
+-- 用例 3：Window RPC 单写者直写（create / mutate）+ 脏缓冲保护 + inbox_path 门禁
 -- ============================================================================
 
 test("E2E JSON-RPC: create, mutate, batch_mutate, delete write source note directly & update KV_SYNC_STATE", function()
@@ -724,31 +722,6 @@ test("E2E JSON-RPC: create, mutate, batch_mutate, delete write source note direc
 			"KV_SYNC_STATE lane updated to Doing"
 		)
 
-		-- 批量改优先级
-		local batch_applied = 0
-		env.run_in_window(function()
-			sync_client.batch_mutate_cards(win_proj, {
-				{ id_key = created_id_key :: string, patch = { priority = "1" } },
-			}, fake_cx_dirty, function(ok_b, _err, applied_ids)
-				assert_eq(ok_b, true, "batch_mutate_cards ok")
-				batch_applied = #applied_ids
-			end)
-		end)
-		assert_eq(batch_applied, 1, "batch_mutate_cards applied 1 card")
-		assert((env.files[inbox_path] or ""):find("🔺", 1, true) ~= nil, "highest priority written to Inbox.md")
-
-		-- 删除卡片
-		local del_ok = false
-		env.run_in_window(function()
-			sync_client.delete_card(win_proj, created_id_key :: string, fake_cx_dirty, function(res)
-				del_ok = res.ok and res.not_found ~= true
-			end)
-		end)
-		assert_eq(del_ok, true, "delete_card succeeded")
-		assert(
-			(env.files[inbox_path] or ""):find("Implement host writer", 1, true) == nil,
-			"deleted card removed from Inbox.md"
-		)
 		assert_eq(#docs_writes, 0, "all Host mutations kept docs_writes == 0")
 		assert_eq(#docs_saves, 0, "all Host mutations kept docs_saves == 0")
 	end)
@@ -787,7 +760,6 @@ test("R-01: apply_summary clears stale cache on rev advance and get_card_detail 
 		end)
 		assert_eq(got_ok, true, "get_card_detail ok=true for existing card")
 		assert(win_proj.src_map["c1"] ~= nil, "c1 present in Window src_map")
-		assert(sync_client.get_cached_available_tags(win_proj) ~= nil, "available_tags cached")
 
 		-- Host 侧删除 C1 并推进 rev -> Window poll_kv_updates 收到更高 rev 后必须清空旧 src_map 与 available_tags，并重建 auto_start
 		env.run_in_host(function()
@@ -800,7 +772,6 @@ test("R-01: apply_summary clears stale cache on rev advance and get_card_detail 
 		end)
 		assert_eq(win_proj.src_map["c1"], nil, "stale c1 cleared from Window src_map on rev advance")
 		assert(win_proj.src_map["c2"] ~= nil, "auto_start card c2 rebuilt on rev advance")
-		assert_eq(sync_client.get_cached_available_tags(win_proj), nil, "stale available_tags invalidated on rev advance")
 
 		-- 人为塞入旧缓存 c1，再调用 get_card_detail -> Host 返回权威 ok=true, src_task=nil，必须清理旧缓存并回传 (nil, cx, true)
 		win_proj.src_map["c1"] = win_proj.src_map["c2"]
@@ -853,14 +824,6 @@ test("R-18: fail-closed rejects undispatched mutations when host_mode_enabled wi
 		assert_eq(mut_ok, false, "mutate_card fails closed")
 		assert(mut_err ~= nil and mut_err ~= "", "mutate_card reports error")
 
-		local batch_ok: boolean? = nil
-		env.run_in_window(function()
-			sync_client.batch_mutate_cards(win_proj, { { id_key = "g1", patch = { priority = "1" } } }, nil, function(ok)
-				batch_ok = ok
-			end)
-		end)
-		assert_eq(batch_ok, false, "batch_mutate_cards fails closed")
-
 		local create_ok: boolean? = nil
 		env.run_in_window(function()
 			sync_client.create_card(win_proj, { clean_title = "Should not write" }, nil, function(ok)
@@ -876,14 +839,6 @@ test("R-18: fail-closed rejects undispatched mutations when host_mode_enabled wi
 			end)
 		end)
 		assert_eq(comp_ok, false, "complete_card fails closed")
-
-		local del_ok: boolean? = nil
-		env.run_in_window(function()
-			sync_client.delete_card(win_proj, "g1", nil, function(res)
-				del_ok = res.ok
-			end)
-		end)
-		assert_eq(del_ok, false, "delete_card fails closed")
 
 		local res_errs = 0
 		env.run_in_window(function()
@@ -1550,6 +1505,76 @@ test("E2E JSON-RPC: claim_auto_start rejects stale summary when Host rescheduled
 	end)
 
 	env.cleanup()
+	if not ok_run then
+		error(run_err, 0)
+	end
+end)
+
+test("orchestrator.run_project_scan avoids offline scanner deadlock, enforces can_scan, and resets Walking on summary-less Host reply", function()
+	local fs = require("@lune/fs")
+	local tmp_root = "/tmp/tern-mdboard-run-scan-test-" .. tostring(os.time()) .. "-" .. tostring(math.random(1000, 9999))
+	local notes_path = tmp_root .. "/notes.md"
+	fs.writeDir(tmp_root .. "/.tern")
+	fs.writeFile(
+		tmp_root .. "/.tern/mdboard.json",
+		tern.json.encode({ sync = { inbox_path = notes_path, scan_paths = { tmp_root } } })
+	)
+	fs.writeFile(notes_path, "- [ ] 离线直调扫描任务 🆔 S1\n")
+
+	local reg_path = tern.plugin.data .. "/projects.json"
+	local prev_reg = if fs.isFile(reg_path) then fs.readFile(reg_path) else nil
+	local ok_run, run_err = pcall(function()
+		sync_client.reset()
+		table.clear(state.projects_by_pid)
+		table.clear(state.projects_by_root)
+		local proj, reg_err = orchestrator.register_or_refresh_project(tmp_root, true)
+		assert(proj ~= nil, "register_or_refresh_project succeeded: " .. tostring(reg_err))
+
+		-- 1. 离线回退路径直调 orchestrator.run_project_scan：不得提前置 Walking 触发 scanner.run 单活死锁
+		local offline_done = false
+		local offline_count = 0
+		orchestrator.run_project_scan(proj :: state.ProjectState, nil, function(res)
+			offline_done = true
+			for _ in pairs(res.src_map) do
+				offline_count += 1
+			end
+		end)
+		assert_eq(offline_done, true, "offline run_project_scan invokes on_done without deadlock")
+		assert_eq(offline_count, 1, "offline run_project_scan scanned 1 task")
+		assert_eq((proj :: state.ProjectState).scanner_state, "Idle", "offline run_project_scan ends in Idle")
+
+		-- 2. 离线回退路径：缺失合法配置时由 config.can_scan 拦截并返回错误
+		fs.writeFile(tmp_root .. "/.tern/mdboard.json", '{"sync":{}}')
+		local blocked_err: string? = nil
+		orchestrator.run_project_scan(proj :: state.ProjectState, nil, function(res)
+			blocked_err = res.errors and res.errors[1] or nil
+		end)
+		assert(type(blocked_err) == "string" and blocked_err ~= "", "offline run_project_scan blocks when can_scan is false")
+		assert_eq((proj :: state.ProjectState).scanner_state, "Idle", "blocked offline scan remains Idle")
+
+		-- 3. Host RPC 路径：answer.ok == true 但未带 summary 时，必须复位 Walking -> Idle
+		sync_client.set_transport(function(cx, payload, on_reply)
+			assert_eq(payload.op, "sync_now", "Host RPC op is sync_now")
+			on_reply({ ok = true, source_files_updated = 0, errors = {}, conflicts = {}, source_count = 1 }, nil, cx)
+			return true
+		end)
+		local rpc_done = false
+		orchestrator.run_project_scan(proj :: state.ProjectState, nil, function(_res)
+			rpc_done = true
+		end)
+		assert_eq(rpc_done, true, "Host RPC run_project_scan completes")
+		assert_eq((proj :: state.ProjectState).scanner_state, "Idle", "Host RPC summary-less reply resets scanner_state to Idle")
+	end)
+
+	sync_client.reset()
+	table.clear(state.projects_by_pid)
+	table.clear(state.projects_by_root)
+	if prev_reg ~= nil then
+		pcall(fs.writeFile, reg_path, prev_reg)
+	else
+		pcall(fs.removeFile, reg_path)
+	end
+	pcall(fs.removeDir, tmp_root)
 	if not ok_run then
 		error(run_err, 0)
 	end

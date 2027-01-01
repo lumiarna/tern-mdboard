@@ -9,7 +9,6 @@ local config = require("../domain/config")
 local const = require("../domain/const")
 local board_bridge = require("./board_bridge")
 local path_util = require("../domain/path_util")
-local source_sync = require("../app/source_sync")
 local state = require("../domain/state")
 local status = require("../domain/status")
 local sync_client = require("./sync_client")
@@ -127,7 +126,7 @@ function commands.summarize_conflicts(
 end
 
 local function build_conflict_pick_items(
-	conflicts: { source_sync.DuplicateConflict }
+	conflicts: { cmd_ports.DuplicateConflict }
 ): ({ PickItem }, ConflictStats)
 	local stats: ConflictStats = {
 		merged_deleted = 0,
@@ -210,7 +209,7 @@ end
 
 local function prompt_resolve_scan_conflicts(
 	proj: state.ProjectState,
-	conflicts: { source_sync.DuplicateConflict },
+	conflicts: { cmd_ports.DuplicateConflict },
 	active_cx: WindowCx
 )
 	local items, stats = build_conflict_pick_items(conflicts)
@@ -248,7 +247,7 @@ local function prompt_resolve_scan_conflicts(
 		end
 
 		sync_client.resolve_conflicts(proj, conflicts, pick_cx, function(
-			fix_res: source_sync.ConflictResolutionResult,
+			fix_res: cmd_ports.ConflictResolutionResult,
 			resolved_cx: WindowCx?
 		)
 			local fixed_total = fix_res.merged_deleted
@@ -267,7 +266,7 @@ local function prompt_resolve_scan_conflicts(
 			if hooks then
 				host.schedule_yield(const.YIELD_MS, resolved_cx, function(scan_cx: WindowCx?)
 					hooks.run_project_scan(proj, scan_cx, function(
-						next_res: source_sync.ScanCommitResult,
+						next_res: cmd_ports.ScanCommitResult,
 						done_cx: WindowCx?
 					)
 						if not done_cx then
@@ -304,7 +303,7 @@ function commands.run_scan_for_project(cx: WindowCx, proj: state.ProjectState)
 		)
 		return
 	end
-	hooks.run_project_scan(proj, cx, function(res: source_sync.ScanCommitResult, done_cx: WindowCx?)
+	hooks.run_project_scan(proj, cx, function(res: cmd_ports.ScanCommitResult, done_cx: WindowCx?)
 		local toast_cx = done_cx
 		if not toast_cx then
 			return

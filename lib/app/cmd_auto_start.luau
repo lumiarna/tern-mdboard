@@ -4,7 +4,6 @@
 local cmd_ports = require("./cmd_ports")
 local cmd_session = require("./cmd_session")
 local config = require("../domain/config")
-local source_sync = require("./source_sync")
 local state = require("../domain/state")
 local task_writeback = require("../domain/task_writeback")
 local text = require("../domain/text")
@@ -257,7 +256,7 @@ end
 -- 同步完成后的统一入口：安全门禁通过后将到期 `⚡ [HH:MM]` 任务加入串行队列。
 function cmd_auto_start.scan_and_enqueue(
 	proj: state.ProjectState,
-	res: source_sync.ScanCommitResult?,
+	res: cmd_ports.ScanCommitResult?,
 	cx: WindowCx?,
 	today_override: string?,
 	now_hhmm_override: string?

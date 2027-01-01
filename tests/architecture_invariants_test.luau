@@ -104,6 +104,12 @@ local MODULE_LAYERS: { [string]: number } = {
 
 -- 仅在 Host VM（`host.luau`）运行的模块清单：严禁被 Window VM 模块依赖，也不应由 `window.luau` 预加载
 local HOST_ONLY_MODULES: { [string]: boolean } = {
+	scanner = true,
+	source_sync = true,
+	source_clean_done = true,
+	source_conflicts = true,
+	reconcile_duplicates = true,
+	task_recurrence = true,
 	sync_host = true,
 	config_form = true,
 	board_model = true,

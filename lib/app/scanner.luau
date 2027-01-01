@@ -3,6 +3,7 @@
 -- 核心不变量 7：每个时间片入口与 `FullReconcile` 前必须校验 `scan_epoch == proj.epoch`；
 -- 若已被通道 1 作废，自动丢弃过期扫描结果并重启新一轮扫描。
 
+local cmd_ports = require("./cmd_ports")
 local const = require("../domain/const")
 local path_util = require("../domain/path_util")
 local source_sync = require("./source_sync")
@@ -33,7 +34,7 @@ type WalkState = {
 	case_insensitive_fs: boolean?,
 }
 
-export type ScanDoneCallback = (res: source_sync.ScanCommitResult, done_cx: WindowCx?) -> ()
+export type ScanDoneCallback = cmd_ports.ScanDoneCallback
 
 export type ScannerRuntime = {
 	now_ms: () -> number,

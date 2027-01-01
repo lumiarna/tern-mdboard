@@ -4,15 +4,14 @@
 -- 1. 生产模式下将全部扫描、卡片写回、建卡、删卡、冲突修复经 `cx.hosts:send` 委派给 2000ms Host Worker（Single Writer）；
 -- 2. 维护每项目的极紧凑镜像（状态栏字段、0-parse `linked_sessions`/`card_lanes`、待自动启动任务列表），Window UI 线程永远 < 1ms；
 -- 3. 监听 `KV_SYNC_STATE` 单调 `rev` 变化（捕获 Host 后台周期扫描 / 标题自愈）；
--- 4. 无 Host RPC（如纯内存 `lune` 单测）时自动回退到本地 `source_sync` 直通调用。
+-- 4. 生产 Window VM 零 `source_sync`/`scanner` 依赖；离线单测可经 `set_offline_fallback` 注入本地处理器。
 
 local cmd_ports = require("../app/cmd_ports")
 local config = require("../domain/config")
 local const = require("../domain/const")
 local path_util = require("../domain/path_util")
-local scanner = require("../app/scanner")
-local source_sync = require("../app/source_sync")
 local state = require("../domain/state")
+local task_body = require("../domain/task_body")
 local task_properties = require("../domain/task_properties")
 local task_writeback = require("../domain/task_writeback")
 
@@ -77,13 +76,13 @@ export type SummaryAppliedCallback = (
 ) -> ()
 
 local custom_transport: RpcTransportFn? = nil
+local offline_transport: RpcTransportFn? = nil
 local host_mode_enabled = false
 local last_seen_global_rev = -1
 local applied_rev_by_pid: { [string]: number } = {}
 local linked_sessions_by_pid: { [string]: { [string]: string } } = {}
 local card_lanes_by_pid: { [string]: { [string]: CardLaneMeta } } = {}
 local auto_start_by_pid: { [string]: { AutoStartCardHint } } = {}
-local available_tags_by_pid: { [string]: { string } } = {}
 local last_config_sig_by_pid: { [string]: string } = {}
 local on_summary_applied: SummaryAppliedCallback? = nil
 local on_config_changed: SummaryAppliedCallback? = nil
@@ -99,7 +98,6 @@ function sync_client.reset()
 	table.clear(linked_sessions_by_pid)
 	table.clear(card_lanes_by_pid)
 	table.clear(auto_start_by_pid)
-	table.clear(available_tags_by_pid)
 	table.clear(last_config_sig_by_pid)
 	on_summary_applied = nil
 	on_config_changed = nil
@@ -111,6 +109,11 @@ function sync_client.set_transport(fn: RpcTransportFn?)
 	if fn ~= nil then
 		host_mode_enabled = true
 	end
+end
+
+-- 仅供离线单测 harness（如 `tests/run_one.luau`）注入本地直通传输；生产 Window VM 永不调用。
+function sync_client.set_offline_transport(fn: RpcTransportFn?)
+	offline_transport = fn
 end
 
 function sync_client.set_hooks(hooks: {
@@ -196,14 +199,28 @@ local function send_rpc(
 	end
 
 	if custom_transport ~= nil then
+		payload._proj = nil
 		return custom_transport(cx, payload, on_reply)
 	end
-
 	if host_mode_enabled then
+		payload._proj = nil
 		return send_native_host_rpc(cx, payload, on_reply)
 	end
-
+	if offline_transport ~= nil then
+		return offline_transport(cx, payload, on_reply)
+	end
 	return false
+end
+
+local function send_rpc_or_fail(
+	cx: WindowCx?,
+	op: string,
+	body: { [string]: any },
+	on_reply: (answer: any?, err: string?, next_cx: WindowCx?) -> ()
+)
+	if not send_rpc(cx, op, body, on_reply) then
+		on_reply(nil, HOST_RPC_UNAVAILABLE_ERR, cx)
+	end
 end
 
 -- ============================================================================
@@ -278,7 +295,6 @@ function sync_client.apply_summary(summary: SyncProjectSummary?, cx: WindowCx?):
 	applied_rev_by_pid[pid] = incoming_rev
 	if rev_advanced then
 		table.clear(proj.src_map)
-		available_tags_by_pid[pid] = nil
 	end
 
 	local prev_config_sig = last_config_sig_by_pid[pid]
@@ -345,21 +361,10 @@ function sync_client.apply_summary(summary: SyncProjectSummary?, cx: WindowCx?):
 	return proj
 end
 
-local function cache_card_detail(
-	proj: state.ProjectState,
-	src_task: task_writeback.SourceTask?,
-	available_tags: { string }?
-)
+local function cache_card_detail(proj: state.ProjectState, src_task: task_writeback.SourceTask?)
 	if src_task ~= nil and src_task.id_key ~= nil and src_task.id_key ~= "" then
 		proj.src_map[src_task.id_key:lower()] = src_task
 	end
-	if type(available_tags) == "table" then
-		available_tags_by_pid[proj.cfg.pid] = available_tags
-	end
-end
-
-function sync_client.get_cached_available_tags(proj: state.ProjectState): { string }?
-	return available_tags_by_pid[proj.cfg.pid]
 end
 
 -- 0-Parse 会话链接查询：优先命中 Host 推送的轻量 `linked_sessions_by_pid`。
@@ -388,7 +393,29 @@ function sync_client.collect_linked_session_ids(
 		end
 		return excluded, owners
 	end
-	return source_sync.collect_linked_session_ids(proj, extra_links, exclude_id_key)
+	local excluded: { [string]: boolean } = {}
+	local owners: { [string]: string } = {}
+	local skip_key = if exclude_id_key and exclude_id_key ~= "" then exclude_id_key:lower() else nil
+	for id_key, src_task in pairs(proj.src_map) do
+		if skip_key == nil or id_key ~= skip_key then
+			local owner_id = src_task.id or id_key
+			for _, link in ipairs(task_body.extract_session_links(src_task.body)) do
+				local sid_l = link.session_id:lower()
+				excluded[sid_l] = true
+				if owners[sid_l] == nil then
+					owners[sid_l] = owner_id
+				end
+			end
+		end
+	end
+	if extra_links ~= nil then
+		for _, link in ipairs(extra_links) do
+			if type(link.session_id) == "string" and link.session_id ~= "" then
+				excluded[link.session_id:lower()] = true
+			end
+		end
+	end
+	return excluded, owners
 end
 
 function sync_client.lookup_card_lane(proj: state.ProjectState, id_key: string): string?
@@ -520,11 +547,12 @@ end
 function sync_client.sync_now(
 	proj: state.ProjectState,
 	cx: WindowCx?,
-	on_done: (res: source_sync.ScanCommitResult, done_cx: WindowCx?) -> ()
+	on_done: cmd_ports.ScanDoneCallback
 )
-	local dispatched = send_rpc(cx, "sync_now", {
+	send_rpc_or_fail(cx, "sync_now", {
 		pid = proj.cfg.pid,
 		root = proj.cfg.root,
+		_proj = proj,
 	}, function(answer, err, next_cx)
 		if err ~= nil or type(answer) ~= "table" or answer.ok ~= true then
 			if type(answer) == "table" and type(answer.summary) == "table" then
@@ -542,60 +570,50 @@ function sync_client.sync_now(
 			}, next_cx)
 			return
 		end
-
 		if type(answer.summary) == "table" then
 			sync_client.apply_summary(answer.summary :: SyncProjectSummary, next_cx)
 		end
-
-		local src_map_proxy: { [string]: any } = proj.src_map
+		-- 防止应答缺省 `summary` 或 `rev` 未推进时 `proj.scanner_state` 永久滞留 `"Walking"`
+		if
+			type(answer.summary) ~= "table"
+			or answer.summary.scanner_state == nil
+			or answer.summary.scanner_state == "Idle"
+		then
+			state.set_scanner_state(proj, "Idle")
+		end
+		local src_map_proxy: { [string]: any } = if type(answer.src_map) == "table" then answer.src_map else proj.src_map
 		local count = tonumber(answer.source_count) or 0
-		if count > 0 and next(proj.src_map) == nil then
+		if count > 0 and next(src_map_proxy) == nil then
 			local placeholder: { [string]: any } = {}
 			for i = 1, count do
 				placeholder["__host_" .. tostring(i)] = true
 			end
 			src_map_proxy = placeholder
 		end
-
 		on_done({
 			source_files_updated = tonumber(answer.source_files_updated) or 0,
 			errors = if type(answer.errors) == "table" then answer.errors else {},
 			src_map = src_map_proxy,
 			conflicts = if type(answer.conflicts) == "table" then answer.conflicts else {},
-			invalidated = false,
+			invalidated = answer.invalidated == true,
 			scan_incomplete = answer.scan_incomplete == true,
 		}, next_cx)
 	end)
-
-	if not dispatched then
-		if sync_client.is_host_engine_active(cx) then
-			state.set_scanner_state(proj, "Idle")
-			on_done({
-				source_files_updated = 0,
-				errors = { HOST_RPC_UNAVAILABLE_ERR },
-				src_map = proj.src_map,
-				conflicts = {},
-				invalidated = false,
-				scan_incomplete = false,
-			}, cx)
-			return
-		end
-		scanner.run(proj, cx, on_done)
-	end
 end
 
 function sync_client.mutate_card(
 	proj: state.ProjectState,
 	id_key: string,
-	patch: source_sync.CardMutationPatch,
+	patch: cmd_ports.CardMutationPatch,
 	cx: WindowCx?,
 	on_done: ((ok: boolean, err: string?, next_cx: WindowCx?) -> ())?
 )
-	local dispatched = send_rpc(cx, "mutate_card", {
+	send_rpc_or_fail(cx, "mutate_card", {
 		pid = proj.cfg.pid,
 		root = proj.cfg.root,
 		id_key = id_key,
 		patch = patch,
+		_proj = proj,
 	}, function(answer, err, next_cx)
 		if err ~= nil or type(answer) ~= "table" then
 			if on_done then
@@ -607,67 +625,17 @@ function sync_client.mutate_card(
 			sync_client.apply_summary(answer.summary :: SyncProjectSummary, next_cx)
 		end
 		if answer.ok == true then
-			cache_card_detail(proj, answer.src_task, nil)
+			cache_card_detail(proj, answer.src_task)
 		end
 		if on_done then
 			on_done(answer.ok == true, answer.err, next_cx)
 		end
 	end)
-
-	if not dispatched then
-		if sync_client.is_host_engine_active(cx) then
-			if on_done then
-				on_done(false, HOST_RPC_UNAVAILABLE_ERR, cx)
-			end
-			return
-		end
-		local ok_m, err_m = source_sync.mutate_card(proj, id_key, patch, cx)
-		if on_done then
-			on_done(ok_m, err_m, cx)
-		end
-	end
-end
-
-function sync_client.batch_mutate_cards(
-	proj: state.ProjectState,
-	updates: { source_sync.BatchCardMutation },
-	cx: WindowCx?,
-	on_done: (ok: boolean, err: string?, applied_ids: { string }, next_cx: WindowCx?) -> ()
-)
-	local dispatched = send_rpc(cx, "batch_mutate_cards", {
-		pid = proj.cfg.pid,
-		root = proj.cfg.root,
-		updates = updates,
-	}, function(answer, err, next_cx)
-		if err ~= nil or type(answer) ~= "table" then
-			on_done(false, err or "batch_mutate_cards RPC failed", {}, next_cx)
-			return
-		end
-		if type(answer.summary) == "table" then
-			sync_client.apply_summary(answer.summary :: SyncProjectSummary, next_cx)
-		end
-		if type(answer.tasks) == "table" then
-			for _, st in pairs(answer.tasks) do
-				cache_card_detail(proj, st, nil)
-			end
-		end
-		local applied = if type(answer.applied_ids) == "table" then answer.applied_ids else {}
-		on_done(answer.ok == true, answer.err, applied, next_cx)
-	end)
-
-	if not dispatched then
-		if sync_client.is_host_engine_active(cx) then
-			on_done(false, HOST_RPC_UNAVAILABLE_ERR, {}, cx)
-			return
-		end
-		local ok_b, err_b, applied_ids = source_sync.batch_mutate_cards(proj, updates, cx)
-		on_done(ok_b, err_b, applied_ids, cx)
-	end
 end
 
 function sync_client.create_card(
 	proj: state.ProjectState,
-	spec: source_sync.CreateCardSpec,
+	spec: cmd_ports.CreateCardSpec,
 	cx: WindowCx?,
 	on_done: (
 		ok: boolean,
@@ -677,10 +645,11 @@ function sync_client.create_card(
 		next_cx: WindowCx?
 	) -> ()
 )
-	local dispatched = send_rpc(cx, "create_card", {
+	send_rpc_or_fail(cx, "create_card", {
 		pid = proj.cfg.pid,
 		root = proj.cfg.root,
 		spec = spec,
+		_proj = proj,
 	}, function(answer, err, next_cx)
 		if err ~= nil or type(answer) ~= "table" then
 			on_done(false, err or "create_card RPC failed", nil, false, next_cx)
@@ -690,19 +659,10 @@ function sync_client.create_card(
 			sync_client.apply_summary(answer.summary :: SyncProjectSummary, next_cx)
 		end
 		if answer.ok == true and answer.src_task ~= nil then
-			cache_card_detail(proj, answer.src_task, nil)
+			cache_card_detail(proj, answer.src_task)
 		end
 		on_done(answer.ok == true, answer.err, answer.src_task, answer.evicted == true, next_cx)
 	end)
-
-	if not dispatched then
-		if sync_client.is_host_engine_active(cx) then
-			on_done(false, HOST_RPC_UNAVAILABLE_ERR, nil, false, cx)
-			return
-		end
-		local ok_c, err_c, new_card, evicted = source_sync.create_card(proj, spec, cx)
-		on_done(ok_c, err_c, new_card, evicted, cx)
-	end
 end
 
 function sync_client.list_linkable_tasks(
@@ -711,10 +671,11 @@ function sync_client.list_linkable_tasks(
 	cx: WindowCx?,
 	on_done: (res: cmd_ports.ListLinkableTasksResult, next_cx: WindowCx?) -> ()
 )
-	local dispatched = send_rpc(cx, "list_linkable_tasks", {
+	send_rpc_or_fail(cx, "list_linkable_tasks", {
 		pid = proj.cfg.pid,
 		root = proj.cfg.root,
 		base_cwd = base_cwd,
+		_proj = proj,
 	}, function(answer, err, next_cx)
 		if err ~= nil or type(answer) ~= "table" or answer.ok ~= true then
 			on_done({
@@ -738,32 +699,6 @@ function sync_client.list_linkable_tasks(
 			err = nil,
 		}, next_cx)
 	end)
-
-	if not dispatched then
-		if sync_client.is_host_engine_active(cx) then
-			on_done({
-				ok = false,
-				tasks = {},
-				has_scanned = proj.has_scanned == true,
-				can_scan = config.can_scan(proj.cfg),
-				scan_paths_error = proj.cfg.scan_paths_error,
-				config_error = proj.cfg.config_error,
-				err = HOST_RPC_UNAVAILABLE_ERR,
-			}, cx)
-			return
-		end
-		local can_scan = config.can_scan(proj.cfg)
-		local tasks = if can_scan then source_sync.list_linkable_tasks(proj, base_cwd) else {}
-		on_done({
-			ok = true,
-			tasks = tasks,
-			has_scanned = proj.has_scanned == true,
-			can_scan = can_scan,
-			scan_paths_error = proj.cfg.scan_paths_error,
-			config_error = proj.cfg.config_error,
-			err = nil,
-		}, cx)
-	end
 end
 
 function sync_client.get_card_detail(
@@ -774,87 +709,32 @@ function sync_client.get_card_detail(
 )
 	local pid = proj.cfg.pid
 	local norm_key = id_key:lower()
-	local dispatched = send_rpc(cx, "get_card_detail", {
+	send_rpc_or_fail(cx, "get_card_detail", {
 		pid = pid,
 		root = proj.cfg.root,
 		id_key = id_key,
 		known_rev = applied_rev_by_pid[pid],
-		need_tags = (available_tags_by_pid[pid] == nil),
+		_proj = proj,
 	}, function(answer, err, next_cx)
 		if err == nil and type(answer) == "table" and answer.ok == true then
 			if type(answer.summary) == "table" then
 				sync_client.apply_summary(answer.summary :: SyncProjectSummary, next_cx)
 			end
 			if answer.src_task ~= nil then
-				cache_card_detail(proj, answer.src_task, answer.available_tags)
+				cache_card_detail(proj, answer.src_task)
 				on_done(answer.src_task, next_cx, true)
 			else
 				proj.src_map[norm_key] = nil
-				if type(answer.available_tags) == "table" then
-					available_tags_by_pid[pid] = answer.available_tags
-				end
 				on_done(nil, next_cx, true)
 			end
 			return
 		end
 		on_done(nil, next_cx, false)
 	end)
-
-	if not dispatched then
-		if sync_client.is_host_engine_active(cx) then
-			on_done(nil, cx, false)
-			return
-		end
-		on_done(proj.src_map[norm_key], cx, true)
-	end
 end
 
-export type DeleteCardResult = source_sync.DeleteCardResult
-
-function sync_client.delete_card(
-	proj: state.ProjectState,
-	id_key: string,
-	cx: WindowCx?,
-	on_done: (res: DeleteCardResult, next_cx: WindowCx?) -> ()
-)
-	local norm_key = id_key:lower()
-	local dispatched = send_rpc(cx, "delete_card", {
-		pid = proj.cfg.pid,
-		root = proj.cfg.root,
-		id_key = norm_key,
-	}, function(answer, err, next_cx)
-		if err ~= nil or type(answer) ~= "table" then
-			on_done({ ok = false, err = err or "delete_card RPC failed" }, next_cx)
-			return
-		end
-		if type(answer.summary) == "table" then
-			sync_client.apply_summary(answer.summary :: SyncProjectSummary, next_cx)
-		end
-		if answer.ok == true then
-			proj.src_map[norm_key] = nil
-		end
-		on_done({
-			ok = answer.ok == true,
-			not_found = answer.not_found == true,
-			duplicate_blocked = answer.duplicate_blocked == true,
-			err = answer.err,
-			task_label = answer.task_label,
-			card_title = answer.card_title,
-		}, next_cx)
-	end)
-
-	if not dispatched then
-		if sync_client.is_host_engine_active(cx) then
-			on_done({ ok = false, err = HOST_RPC_UNAVAILABLE_ERR }, cx)
-			return
-		end
-		local res = source_sync.delete_card(proj, norm_key, cx)
-		on_done(res, cx)
-	end
-end
-
-export type CompleteCardOptions = source_sync.CompleteCardOptions
-export type CompleteCardResult = source_sync.CompleteCardResult
+export type CompleteCardOptions = cmd_ports.CompleteCardOptions
+export type CompleteCardResult = cmd_ports.CompleteCardResult
 
 function sync_client.complete_card(
 	proj: state.ProjectState,
@@ -864,11 +744,12 @@ function sync_client.complete_card(
 	on_done: ((res: CompleteCardResult, next_cx: WindowCx?) -> ())?
 )
 	local norm_key = id_key:lower()
-	local dispatched = send_rpc(cx, "complete_card", {
+	send_rpc_or_fail(cx, "complete_card", {
 		pid = proj.cfg.pid,
 		root = proj.cfg.root,
 		id_key = norm_key,
 		opts = opts,
+		_proj = proj,
 	}, function(answer, err, next_cx)
 		if err ~= nil or type(answer) ~= "table" then
 			if on_done then
@@ -904,31 +785,19 @@ function sync_client.complete_card(
 			}, next_cx)
 		end
 	end)
-
-	if not dispatched then
-		if sync_client.is_host_engine_active(cx) then
-			if on_done then
-				on_done({ ok = false, err = HOST_RPC_UNAVAILABLE_ERR }, cx)
-			end
-			return
-		end
-		local res = source_sync.complete_card(proj, norm_key, opts, cx)
-		if on_done then
-			on_done(res, cx)
-		end
-	end
 end
 
 function sync_client.resolve_conflicts(
 	proj: state.ProjectState,
-	conflicts: { source_sync.DuplicateConflict },
+	conflicts: { cmd_ports.DuplicateConflict },
 	cx: WindowCx?,
-	on_done: (res: source_sync.ConflictResolutionResult, next_cx: WindowCx?) -> ()
+	on_done: (res: cmd_ports.ConflictResolutionResult, next_cx: WindowCx?) -> ()
 )
-	local dispatched = send_rpc(cx, "resolve_conflicts", {
+	send_rpc_or_fail(cx, "resolve_conflicts", {
 		pid = proj.cfg.pid,
 		root = proj.cfg.root,
 		conflicts = conflicts,
+		_proj = proj,
 	}, function(answer, err, next_cx)
 		if err ~= nil or type(answer) ~= "table" or type(answer.fix_res) ~= "table" then
 			on_done({
@@ -943,22 +812,8 @@ function sync_client.resolve_conflicts(
 		if type(answer.summary) == "table" then
 			sync_client.apply_summary(answer.summary :: SyncProjectSummary, next_cx)
 		end
-		on_done(answer.fix_res :: source_sync.ConflictResolutionResult, next_cx)
+		on_done(answer.fix_res :: cmd_ports.ConflictResolutionResult, next_cx)
 	end)
-
-	if not dispatched then
-		if sync_client.is_host_engine_active(cx) then
-			on_done({
-				merged_deleted = 0,
-				source_reassigned = 0,
-				session_links_stripped = 0,
-				skipped = 0,
-				errors = { HOST_RPC_UNAVAILABLE_ERR },
-			}, cx)
-			return
-		end
-		source_sync.resolve_duplicate_conflicts_async(proj, conflicts, cx, on_done)
-	end
 end
 
 -- 向全局单实例 Host 申请定时任务原子认领租约，避免多个 Tern Window VM 并发重复拉起同一 `⚡` 任务。
