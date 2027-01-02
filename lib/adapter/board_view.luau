@@ -394,7 +394,7 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 					size = "md",
 					label = "范围",
 				}, {
-					ui.button("全部", {
+					ui.button("全部 (" .. tostring(proj.slice_counts.all) .. ")", {
 						key = "slice-all",
 						size = "md",
 						on = eff_slice == "all",

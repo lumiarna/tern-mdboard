@@ -1892,6 +1892,7 @@ test("priority week slice: 7-day cutoff boundary, counts, view button and persis
 	local slice_btns = assert(find_node(view_week.main, "slice-btns"))
 	equal(#slice_btns.c, 4, "slice-btns renders 4 scope buttons")
 	equal(slice_btns.c[1].p.key, "slice-all", "button 1 is slice-all")
+	equal(tree_text(slice_btns.c[1]), "全部 (8)", "slice-all label shows count")
 	equal(slice_btns.c[2].p.key, "slice-today", "button 2 is slice-today")
 	equal(slice_btns.c[3].p.key, "slice-tomorrow", "button 3 is slice-tomorrow")
 	equal(slice_btns.c[4].p.key, "slice-week", "button 4 is slice-week")
