@@ -412,7 +412,6 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 	letter-spacing: -0.015em;
 	color: var(--t1);
 }
-.sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-sub"] { flex-wrap: nowrap; align-items: center; gap: 6px 10px; }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.toolbar-right"] { margin-left: auto; flex-wrap: nowrap; align-items: center; gap: 8px; flex-shrink: 1; min-width: 0; }
 :is(.sf-main, .sf-layer)[data-surface="plugin.mdboard.main"] [data-role~="board.tb-group"] { flex: 0 0 auto; align-items: center; gap: 7px; font-variant-numeric: tabular-nums; }
 :is(.sf-main, .sf-layer)[data-surface="plugin.mdboard.main"] [data-role~="board.tb-label"] { color: var(--t3); font-size: 12px; white-space: nowrap; }

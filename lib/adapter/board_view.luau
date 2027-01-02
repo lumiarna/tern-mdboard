@@ -109,6 +109,16 @@ export type AiUndoUiState = {
 	undoing: boolean,
 }
 
+export type ToastUiState = {
+	seq: number,
+	tone: string,
+	text: string,
+	sub: string?,
+	action: string?,
+	label: string?,
+	ttl: number?,
+}
+
 export type BoardUiState = {
 	project_name: string,
 	project_root: string?,
@@ -136,6 +146,7 @@ export type BoardUiState = {
 	default_tag_conflict_warning: string?,
 	wt_state: string?,
 	wt_progress: string?,
+	active_toast: ToastUiState?,
 	starting_session_ids: { [string]: boolean }?,
 	cols: number,
 }
@@ -551,98 +562,8 @@ local function build_toolbar(ui: any, proj: board_model.BoardProjection, ui_stat
 	)
 	local top_row = with_props(ui.row(top_row_items), { key = "toolbar-top", role = "board.toolbar-top" })
 
-	local sub_items: { any } = {}
-	if ui_state.wt_state == "Wt_Creating" or ui_state.wt_state == "Wt_Merging" then
-		local wt_prog = if type(ui_state.wt_progress) == "string" and ui_state.wt_progress ~= ""
-			then ui_state.wt_progress
-			else nil
-		local wt_label = if ui_state.wt_state == "Wt_Merging"
-			then (if wt_prog then ("合并中: " .. wt_prog) else "合并 Worktree 中…")
-			else (if wt_prog then ("创建中: " .. wt_prog) else "创建 Worktree 中…")
-		table.insert(
-			sub_items,
-			with_props(ui.badge(wt_label, "info"), { key = "sub-wt-progress", role = "board.wt-progress" })
-		)
-	end
-	if proj.unassigned_id_count > 0 then
-		table.insert(
-			sub_items,
-			ui.button(
-				"待分配 ID: " .. tostring(proj.unassigned_id_count) .. "（点击同步）",
-				{
-					key = "sub-sync-unassigned",
-					icon = "repeat",
-					size = "sm",
-					variant = "quiet",
-					tone = "warning",
-					busy = is_syncing,
-					title = "立即同步并为未分配 ID 的任务生成 Task ID",
-					actions = { click = "sync-project" },
-				}
-			)
-		)
-	end
-	if ui_state.layout_corrupt then
-		table.insert(sub_items, ui.badge("看板布局已重置并备份", "error"))
-	end
-	if
-		not ui_state.missing_config
-		and ui_state.scan_paths_error == nil
-		and type(ui_state.inbox_path_error) == "string"
-		and ui_state.inbox_path_error ~= ""
-	then
-		table.insert(sub_items, ui.badge("缺少合法 sync.inbox_path（新建/定时任务已拦截）", "warning"))
-	end
-	if
-		not ui_state.missing_config
-		and ui_state.scan_paths_error == nil
-		and type(ui_state.default_tag_conflict_warning) == "string"
-		and ui_state.default_tag_conflict_warning ~= ""
-	then
-		table.insert(sub_items, ui.badge("sync.default_tag 与 agent.tag_sessions 冲突，请打开配置调整", "warning"))
-	end
-	if ui_state.ai_undo_state ~= nil and ui_state.ai_undo_state.count > 0 then
-		local undo_st = ui_state.ai_undo_state
-		table.insert(
-			sub_items,
-			ui.button(
-				"撤销上次 AI 调整 (" .. tostring(undo_st.count) .. ")",
-				{
-					key = "btn-ai-undo",
-					icon = "undo",
-					size = "sm",
-					variant = "quiet",
-					busy = undo_st.undoing == true,
-					title = "恢复上次 AI 批量应用前的优先级",
-					actions = { click = "ai-undo-last" },
-				}
-			)
-		)
-	end
-	local trimmed_search = text.trim(ui_state.search)
-	if view_def.id == "date" and trimmed_search ~= "" and proj.matched_count == 0 and #proj.hard_deadlines > 0 then
-		table.insert(
-			sub_items,
-			ui.text({
-				ui.span("当前筛选「" .. trimmed_search .. "」无匹配任务（仅保留今天/逾期硬截止保护）", "muted"),
-			})
-		)
-		table.insert(
-			sub_items,
-			ui.button("清空筛选", {
-				key = "sub-clear-search",
-				size = "sm",
-				variant = "quiet",
-				actions = { click = "clear-search" },
-			})
-		)
-	end
-
 	local topbar = with_props(ui.col({ top_row }), { key = "toolbar", role = "board.toolbar" })
-	local sub_bar: any? = if #sub_items > 0
-		then with_props(ui.row(sub_items), { key = "toolbar-sub", role = "board.toolbar-sub" })
-		else nil
-	return topbar, sub_bar
+	return topbar
 end
 
 -- ============================================================================
@@ -2528,7 +2449,7 @@ function board_view.build(
 	ui_state: BoardUiState
 ): { main: any, dock: any?, layer: any? }
 	local targets = board_cards.compute_date_targets(proj.today)
-	local toolbar, sub_bar = build_toolbar(ui, proj, ui_state)
+	local toolbar = build_toolbar(ui, proj, ui_state)
 	local body: any
 	local force_config_overlay = (ui_state.missing_config == true or ui_state.scan_paths_error ~= nil)
 	if force_config_overlay then
@@ -2555,20 +2476,32 @@ function board_view.build(
 		wide_task_editor_open = not is_narrow_board_cols(ui_state.cols)
 	end
 
-	local body_children: { any } = {}
-	if sub_bar ~= nil then
-		table.insert(body_children, sub_bar)
-	end
-	table.insert(body_children, body)
 	local body_scroll_props: { [string]: any } = { key = "body-scroll", role = "board.body-scroll" }
 	if wide_task_editor_open then
 		toolbar = with_props(toolbar, { actions = { click = "close-modal" } })
 		body_scroll_props.actions = { click = "close-modal" }
 	end
-	local body_scroll = with_props(ui.col(body_children), body_scroll_props)
+	local body_scroll = with_props(ui.col({ body }), body_scroll_props)
+
+	local shell_children: { any } = { toolbar, body_scroll }
+	local t = ui_state.active_toast
+	if t ~= nil then
+		table.insert(
+			shell_children,
+			ui.node("toast", {
+				key = "board-toast-" .. tostring(t.seq),
+				text = t.text,
+				sub = t.sub,
+				tone = t.tone,
+				action = t.action,
+				label = t.label,
+				ttl = t.ttl,
+			})
+		)
+	end
 
 	return {
-		main = with_props(ui.col({ toolbar, body_scroll }), { role = "board.shell" }),
+		main = with_props(ui.col(shell_children), { role = "board.shell" }),
 		dock = nil,
 		layer = if #layer_nodes > 0 then ui.col(layer_nodes) else nil,
 	}

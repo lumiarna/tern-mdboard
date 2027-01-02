@@ -827,17 +827,25 @@ test("config gate empty states: missing board.json, missing scan_paths, missing 
 		has_scanned = false,
 	})
 
-	-- 2c. 合法 scan_paths 但缺少 inbox_path -> 渲染补齐提示徽章，且 board_bridge 路由 op=add-task 被拦截
+	-- 2c. 合法 scan_paths 但缺少 inbox_path -> 弹出底部原生 warning toast 且不改动顶栏布局，点击动作直达配置编辑器
 	with_host_env("/tmp/tern-org-missing-inbox", SAMPLE_NOTE, { 12 }, function(h)
 		local cx = h.make_cx(12)
 		local st = h.def.init(cx, { h.dir }, nil)
 		local v = h.def.view(st, cx)
 		assert(find_node(v.layer, "modal-config-editor") == nil, "cards still visible when only inbox_path missing")
-		local sub_txt = tree_text(find_node(v.main, "toolbar-sub"))
+		equal(find_node(v.main, "toolbar-sub"), nil, "no toolbar-sub layout banner rendered for inbox_path warning")
+		equal(find_node(v.main, "notice-menu"), nil, "no extra notice-menu added to toolbar")
+		local toast = assert(find_node(v.main, "board-toast-1"))
+		equal(toast.k, "toast", "bottom notification uses native toast node")
+		equal(toast.p.tone, "warning", "inbox_path_error emits warning toast")
+		equal(toast.p.action, "open-config-editor", "inbox_path_error toast offers open-config-editor action")
 		assert(
-			sub_txt:find("缺少合法 sync.inbox_path", 1, true) ~= nil,
-			"toolbar-sub warns about missing sync.inbox_path"
+			tostring(toast.p.text):find("缺少合法 sync.inbox_path", 1, true) ~= nil,
+			"toast warns about missing sync.inbox_path"
 		)
+		h.def.event(st, { ev = "action", id = "main.board-toast-1", act = "open-config-editor" }, cx)
+		local v_after = h.def.view(st, cx)
+		assert(find_node(v_after.layer, "modal-config-editor") ~= nil, "clicking toast action opens config editor")
 		h.def.unmount(st, cx)
 	end, {
 		missing_config = false,
@@ -846,17 +854,25 @@ test("config gate empty states: missing board.json, missing scan_paths, missing 
 		has_scanned = true,
 	})
 
-	-- 2d. 手改 JSON 同时存在 sync.default_tag 与 agent.tag_sessions -> 看板顶栏渲染非阻断冲突 warning badge
+	-- 2d. 手改 JSON 同时存在 sync.default_tag 与 agent.tag_sessions -> 弹出底部原生 warning toast 且不改动顶栏布局
 	with_host_env("/tmp/tern-org-default-tag-conflict", SAMPLE_NOTE, { 13 }, function(h)
 		local cx = h.make_cx(13)
 		local st = h.def.init(cx, { h.dir }, nil)
 		local v = h.def.view(st, cx)
 		assert(find_node(v.layer, "modal-config-editor") == nil, "cards still visible when default_tag conflicts with tag_sessions")
-		local sub_txt = tree_text(find_node(v.main, "toolbar-sub"))
+		equal(find_node(v.main, "toolbar-sub"), nil, "no toolbar-sub layout banner rendered for default_tag conflict")
+		equal(find_node(v.main, "notice-menu"), nil, "no extra notice-menu added to toolbar")
+		local toast = assert(find_node(v.main, "board-toast-1"))
+		equal(toast.k, "toast", "conflict notification uses native toast node")
+		equal(toast.p.tone, "warning", "default_tag conflict emits warning toast")
+		equal(toast.p.action, "open-config-editor", "default_tag conflict toast offers open-config-editor action")
 		assert(
-			sub_txt:find("sync.default_tag 与 agent.tag_sessions 冲突", 1, true) ~= nil,
-			"toolbar-sub warns about default_tag vs tag_sessions conflict"
+			tostring(toast.p.text):find("sync.default_tag 与 agent.tag_sessions 冲突", 1, true) ~= nil,
+			"toast warns about default_tag vs tag_sessions conflict"
 		)
+		h.def.event(st, { ev = "action", id = "main.board-toast-1", act = "open-config-editor" }, cx)
+		local v_after = h.def.view(st, cx)
+		assert(find_node(v_after.layer, "modal-config-editor") ~= nil, "clicking toast action opens config editor")
 		h.def.unmount(st, cx)
 	end, {
 		missing_config = false,
@@ -1201,12 +1217,23 @@ test("AI prioritize parses JSON, applies via batch_mutate_cards_direct, and sing
 		h.def.event(st, { ev = "action", act = "ai-start" }, cx)
 		equal(st.ai.phase, "preview", "AI reached preview phase")
 
-		-- 应用 AI 建议 -> 直调 batch_mutate_cards_direct
+		-- 应用 AI 建议 -> 直调 batch_mutate_cards_direct，且底部 action toast 直接提供撤销按钮，不改动顶栏
 		h.def.event(st, { ev = "action", act = "ai-apply" }, cx)
 		equal(#h.batch_calls, 1, "ai-apply called batch_mutate_cards_direct once")
 		equal(h.src_map["a1"].priority, "1", "A1 updated to p1")
 		equal(h.src_map["a2"].priority, "2", "A2 updated to p2")
 		assert(st.ai_last_undo ~= nil, "undo snapshot saved")
+		local v_undo = h.def.view(st, cx)
+		equal(find_node(v_undo.main, "toolbar-sub"), nil, "ai undo does not insert toolbar-sub row")
+		equal(find_node(v_undo.main, "notice-menu"), nil, "toolbar has no notice-menu")
+		local undo_toast = assert(find_node(v_undo.main, "board-toast-" .. tostring(st.toast_seq)))
+		equal(undo_toast.k, "toast", "AI apply emits native bottom action toast")
+		equal(undo_toast.p.tone, "success", "AI apply toast uses success tone")
+		equal(undo_toast.p.action, "ai-undo-last", "AI apply toast binds ai-undo-last action")
+		assert(
+			tostring(undo_toast.p.label):find("撤销 %(2%)", 1) ~= nil,
+			"AI apply toast action button shows undo count"
+		)
 
 		-- 人工修改 A2 优先级为 4（模拟应用后手工调整），再点击撤销 -> A1 恢复无优先级，A2 受 CAS 守卫保护不被回滚
 		h.src_map["a2"].priority = "4"
@@ -1214,6 +1241,7 @@ test("AI prioritize parses JSON, applies via batch_mutate_cards_direct, and sing
 		equal(#h.batch_calls, 2, "ai-undo-last called batch_mutate_cards_direct")
 		equal(h.src_map["a1"].priority, nil, "A1 reverted to unassigned priority")
 		equal(h.src_map["a2"].priority, "4", "A2 manual edit protected by expected_priority CAS guard")
+		equal(st.active_toast, nil, "active undo toast cleared after undo completes")
 
 		h.def.unmount(st, cx)
 	end)
@@ -1645,8 +1673,8 @@ test("show_done checkbox filters, orders, isolates drag/AI, and persists across 
 		true,
 		"future menu item label shows future_start_count"
 	)
-	local sub_row = find_node(view_prio.main, "toolbar-sub")
-	equal(if sub_row ~= nil then find_node(sub_row, "toggle-future-start") else nil, nil, "toolbar-sub no longer renders duplicate future-start button")
+	equal(find_node(view_prio.main, "toolbar-sub"), nil, "toolbar-sub is removed so toolbar layout stays unchanged")
+	equal(find_node(view_prio.main, "notice-menu"), nil, "no extra notice-menu is added to toolbar")
 	equal(filter_items[3].id, "toggle-show-done", "filter-menu contains toggle-show-done item")
 	equal(filter_items[3].checked, true, "done menu item reflects show_done=true")
 	equal(

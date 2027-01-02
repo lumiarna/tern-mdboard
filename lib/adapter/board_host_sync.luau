@@ -331,6 +331,16 @@ export type AiSessionState =
 	| { phase: "preview", plan: board_ai.AiPrioritizePlan }
 	| { phase: "error", error: string, plan: board_ai.AiPrioritizePlan? }
 
+export type ActiveToast = {
+	seq: number,
+	tone: "info" | "success" | "warning" | "error",
+	text: string,
+	sub: string?,
+	action: string?,
+	label: string?,
+	ttl: number?,
+}
+
 export type BlockState = {
 	pane_id: number,
 	project_root: string,
@@ -380,6 +390,9 @@ export type BlockState = {
 	ai_run_token: number,
 	ai_last_undo: AiUndoSnapshot?,
 	ai_undoing: boolean,
+	toast_seq: number?,
+	active_toast: ActiveToast?,
+	notified_sigs: { [string]: string }?,
 	projection: board_model.BoardProjection?,
 	stopped: boolean,
 }
@@ -1117,6 +1130,7 @@ function M.compute_projection(st: BlockState): board_model.BoardProjection
 		st.selected_id = if st.selection_cleared == true then nil else first_visible_card_id(st.view, proj)
 	end
 	M.sync_pane_selection_kv(st, false)
+	M.sync_status_toasts(st)
 	return proj
 end
 
@@ -1351,6 +1365,8 @@ function M.reload_from_memory(st: BlockState, force: boolean): boolean
 		if st.on_board_reloaded ~= nil then
 			st.on_board_reloaded(st)
 		end
+	elseif runtime_changed then
+		M.sync_status_toasts(st)
 	end
 
 	return changed or runtime_changed
@@ -1383,6 +1399,181 @@ function M.send_window_action(st: BlockState, cx: BlockCx, params: { [string]: s
 		table.insert(parts, text.url_encode(k) .. "=" .. text.url_encode(v))
 	end
 	cx:open(const.BOARD_LINK_PREFIX .. table.concat(parts, "&"))
+end
+
+function M.emit_toast(
+	st: BlockState,
+	spec: {
+		tone: "info" | "success" | "warning" | "error",
+		text: string,
+		sub: string?,
+		action: string?,
+		label: string?,
+		ttl: number?,
+	}
+)
+	if spec.text == "" then
+		return
+	end
+	local next_seq = (st.toast_seq or 0) + 1
+	st.toast_seq = next_seq
+	st.active_toast = {
+		seq = next_seq,
+		tone = spec.tone,
+		text = spec.text,
+		sub = if spec.sub ~= nil and spec.sub ~= "" then spec.sub else nil,
+		action = spec.action,
+		label = spec.label,
+		ttl = spec.ttl,
+	}
+end
+
+-- 按状态跃迁去重触发底部原生 Toast，避免在顶栏下方插入通知条或重复刷屏。
+function M.sync_status_toasts(st: BlockState)
+	if st.standalone_editor then
+		return
+	end
+	local sigs = st.notified_sigs
+	if sigs == nil then
+		sigs = {}
+		st.notified_sigs = sigs
+	end
+
+	local next_toast: {
+		tone: "info" | "success" | "warning" | "error",
+		text: string,
+		sub: string?,
+		action: string?,
+		label: string?,
+	}? = nil
+
+	local function check(
+		key: string,
+		sig: string?,
+		spec: {
+			tone: "info" | "success" | "warning" | "error",
+			text: string,
+			sub: string?,
+			action: string?,
+			label: string?,
+		}?
+	)
+		if sig == nil or sig == "" or spec == nil then
+			sigs[key] = nil
+			return
+		end
+		if sigs[key] ~= sig then
+			sigs[key] = sig
+			if next_toast == nil then
+				next_toast = spec
+			end
+		end
+	end
+
+	check(
+		"layout_corrupt",
+		if st.layout_corrupt then "1" else nil,
+		if st.layout_corrupt
+			then {
+				tone = "error",
+				text = "看板布局已重置并备份",
+				sub = "原布局文件损坏，已恢复默认布局",
+			}
+			else nil
+	)
+
+	local has_inbox_err = not st.missing_config
+		and st.scan_paths_error == nil
+		and type(st.inbox_path_error) == "string"
+		and st.inbox_path_error ~= ""
+	check(
+		"inbox_path_error",
+		if has_inbox_err then st.inbox_path_error else nil,
+		if has_inbox_err
+			then {
+				tone = "warning",
+				text = "缺少合法 sync.inbox_path",
+				sub = "新建/定时任务已拦截",
+				action = "open-config-editor",
+				label = "打开配置",
+			}
+			else nil
+	)
+
+	local has_tag_conflict = not st.missing_config
+		and st.scan_paths_error == nil
+		and type(st.default_tag_conflict_warning) == "string"
+		and st.default_tag_conflict_warning ~= ""
+	check(
+		"default_tag_conflict",
+		if has_tag_conflict then st.default_tag_conflict_warning else nil,
+		if has_tag_conflict
+			then {
+				tone = "warning",
+				text = "sync.default_tag 与 agent.tag_sessions 冲突",
+				sub = "请打开配置调整",
+				action = "open-config-editor",
+				label = "打开配置",
+			}
+			else nil
+	)
+
+	local proj = st.projection
+	local unassigned_count = if proj ~= nil then proj.unassigned_id_count else 0
+	check(
+		"unassigned_id",
+		if unassigned_count > 0 then tostring(unassigned_count) else nil,
+		if unassigned_count > 0
+			then {
+				tone = "warning",
+				text = "待分配 ID: " .. tostring(unassigned_count),
+				sub = "同步后将为未分配 ID 的任务生成 Task ID",
+				action = "sync-project",
+				label = "立即同步",
+			}
+			else nil
+	)
+
+	local wt_active = (st.wt_state == "Wt_Creating" or st.wt_state == "Wt_Merging")
+	local wt_prog = if type(st.wt_progress) == "string" and st.wt_progress ~= "" then st.wt_progress else nil
+	local wt_label = if st.wt_state == "Wt_Merging"
+		then (if wt_prog then ("合并中: " .. wt_prog) else "合并 Worktree 中…")
+		else (if wt_prog then ("创建中: " .. wt_prog) else "创建 Worktree 中…")
+	check(
+		"wt_progress",
+		if wt_active then ((st.wt_state or "") .. "|" .. (wt_prog or "")) else nil,
+		if wt_active
+			then {
+				tone = "info",
+				text = wt_label,
+				sub = "Worktree 操作进行中",
+			}
+			else nil
+	)
+
+	local trimmed_search = text.trim(M.active_search_for_view(st))
+	local date_hard_only = st.view == "date"
+		and trimmed_search ~= ""
+		and proj ~= nil
+		and proj.matched_count == 0
+		and #proj.hard_deadlines > 0
+	check(
+		"date_search_hard_only",
+		if date_hard_only then trimmed_search else nil,
+		if date_hard_only
+			then {
+				tone = "info",
+				text = "当前筛选「" .. trimmed_search .. "」无匹配任务",
+				sub = "仅保留今天/逾期硬截止保护",
+				action = "clear-search",
+				label = "清空筛选",
+			}
+			else nil
+	)
+
+	if next_toast ~= nil then
+		M.emit_toast(st, next_toast)
+	end
 end
 
 function M.send_toast(

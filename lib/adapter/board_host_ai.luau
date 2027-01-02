@@ -608,6 +608,17 @@ function M.apply_ai_plan(st: BlockState, cx: BlockCx)
 		}
 	end
 
+	local function emit_ai_applied_toast()
+		local undo_count = if st.ai_last_undo ~= nil then st.ai_last_undo.applied_count else 0
+		host_sync.emit_toast(st, {
+			tone = "success",
+			text = "AI 排优先级已应用",
+			sub = "已更新 " .. tostring(selected_changed) .. " 条任务优先级",
+			action = if undo_count > 0 then "ai-undo-last" else nil,
+			label = if undo_count > 0 then ("撤销 (" .. tostring(undo_count) .. ")") else nil,
+		})
+	end
+
 	-- 重试时若盘面已全部就绪，直接收口成功
 	if #md_items == 0 then
 		record_undo_snapshot(nil, false)
@@ -615,13 +626,7 @@ function M.apply_ai_plan(st: BlockState, cx: BlockCx)
 		st.active_modal = nil
 		st.ai = { phase = "config" }
 		cx:save()
-		host_sync.send_toast(
-			st,
-			cx,
-			"success",
-			"AI 排优先级已应用",
-			"已更新 " .. tostring(selected_changed) .. " 条任务优先级"
-		)
+		emit_ai_applied_toast()
 		cx:render()
 		return
 	end
@@ -645,13 +650,7 @@ function M.apply_ai_plan(st: BlockState, cx: BlockCx)
 		st.active_modal = nil
 		st.ai = { phase = "config" }
 		cx:save()
-		host_sync.send_toast(
-			st,
-			cx,
-			"success",
-			"AI 排优先级已应用",
-			"已更新 " .. tostring(selected_changed) .. " 条任务优先级"
-		)
+		emit_ai_applied_toast()
 		cx:render()
 		return
 	end
@@ -712,6 +711,7 @@ function M.undo_last_ai_apply(st: BlockState, cx: BlockCx)
 		host_sync.sync_peers_after_board_change(st)
 		st.ai_undoing = false
 		st.ai_last_undo = nil
+		st.active_toast = nil
 		cx:save()
 		if reverted_count == 0 then
 			host_sync.send_toast(

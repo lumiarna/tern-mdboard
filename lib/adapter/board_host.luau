@@ -898,6 +898,7 @@ function M.create_block(): BlockDef<BlockState>
 				default_tag_conflict_warning = st.default_tag_conflict_warning,
 				wt_state = st.wt_state,
 				wt_progress = st.wt_progress,
+				active_toast = st.active_toast,
 				starting_session_ids = host_sync.build_starting_session_ids(st),
 				cols = cx.cols,
 			}) :: BlockView
