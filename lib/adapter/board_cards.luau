@@ -659,8 +659,8 @@ function board_cards.build_card_row(
 		table.insert(title_spans, ui.span(card.id, "mono muted"))
 		table.insert(title_spans, ui.span(" " .. card.clean_title, "muted"))
 	else
-		table.insert(title_spans, ui.span(card.id, if is_sel then "mono strong accent" else "mono muted"))
-		table.insert(title_spans, ui.span(" " .. card.clean_title, if is_sel then "strong" else nil))
+		table.insert(title_spans, ui.span(card.id, if is_sel then "mono accent" else "mono muted"))
+		table.insert(title_spans, ui.span(" " .. card.clean_title))
 	end
 
 	local title_row_children: { any } = {}

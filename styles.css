@@ -646,7 +646,6 @@ html.tabs-v body .tn-vt .nav-row:has(:is(.tn-dk-c, .tn-face)[data-st]) > .tn-tc 
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.card-head"] { width: 100%; gap: 4px; }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role="board.card-title-row"] { display: flex; align-items: flex-start; gap: 0; width: 100%; min-width: 0; }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.card-title-text"] { flex: 1 1 0; min-width: 0; font-size: 13px; line-height: 1.42; color: var(--t1); line-clamp: 3; }
-.sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.card-title-text"]:not([data-role~="board.card-done-title"]) { font-weight: 500; letter-spacing: -0.005em; }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.selected"] [data-role~="board.card-title-text"] { padding-right: 24px; }
 .sf-main[data-surface="plugin.mdboard.main"] [data-role~="board.card-title-text"] > span:first-child {
 	display: inline;
