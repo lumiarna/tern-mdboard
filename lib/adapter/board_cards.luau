@@ -184,7 +184,7 @@ function board_cards.format_relative_date_span(
 		return emoji .. " " .. date_iso, style
 	end
 	if diff <= 0 then
-		return emoji .. (if is_due then " 今天硬截止" else " 今天"), style
+		return emoji .. (if is_due then " 今天截止" else " 今天"), style
 	elseif diff == 1 then
 		return emoji .. " 明天", style
 	end

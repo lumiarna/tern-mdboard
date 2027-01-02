@@ -1,7 +1,7 @@
 --!strict
 -- Layer 2: 看板确定性投影引擎与布局门面（零宿主 `tern.` 耦合）。
 -- 不变量：
--- 1. 今日及逾期硬截止（`due <= today`，是否纳入 `Done` 由 `show_done` 开关决定）100% 强制曝光于 `hard_deadlines` 与日期视图首个时间桶，永不受切片/搜索/未来 Start 隐藏。
+-- 1. 今天截止（`due <= today`，含逾期；是否纳入 `Done` 由 `show_done` 开关决定）100% 强制曝光于 `hard_deadlines` 与日期视图首个时间桶，永不受切片/搜索/未来 Start 隐藏。
 -- 2. 优先级归属严格以 Markdown 真实优先级（1-Highest / 2-High / 3-Medium / 0-None / 4-Low / 5-Lowest）为事实源；
 --    `layout.json` 仅存分组折叠态。
 -- 3. 各优先级组内排序严格服从看板统一确定性顺序（未完成优先，已完成置于组尾）。
@@ -511,13 +511,13 @@ local function matches_slice(
 	return matches_date_or_unplanned(card, cutoff)
 end
 
-local function date_bucket_label(bkey: string, tomorrow: string): string
+local function date_bucket_label(bkey: string): string
 	if bkey == "1_hard_due" then
-		return "🔥 今天/逾期硬截止"
+		return "🔥 今天截止"
 	elseif bkey == "2_today" then
-		return "⏳ 今天/逾期软计划"
+		return "⏳ 今天计划"
 	elseif bkey == "3_tomorrow" then
-		return "📅 明天 (" .. tomorrow .. ")"
+		return "📅 明天"
 	elseif bkey == "4_week" then
 		return "📆 7 天内"
 	elseif bkey == "5_later" then
@@ -927,7 +927,7 @@ local function build_tag_groups(
 	return groups, groups_by_key
 end
 
--- 日期视图始终预置 4 个核心日期栏（今天/逾期硬截止 / 今天/逾期软计划 / 明天 / 7 天内）；
+-- 日期视图始终预置 4 个核心日期栏（今天截止 / 今天计划 / 明天 / 7 天内）；
 
 -- `1_hard_due` 独立由全量 `hard_deadlines` 填充（永不受切片/搜索/未来 Start 隐藏）。
 local function build_date_buckets(
@@ -945,10 +945,10 @@ local function build_date_buckets(
 		total: number,
 	}
 	local bucket_map: { [string]: BucketAcc } = {
-		["1_hard_due"] = { label = date_bucket_label("1_hard_due", tomorrow), tone = nil, by_gid = {}, total = 0 },
-		["2_today"] = { label = date_bucket_label("2_today", tomorrow), tone = nil, by_gid = {}, total = 0 },
-		["3_tomorrow"] = { label = date_bucket_label("3_tomorrow", tomorrow), tone = nil, by_gid = {}, total = 0 },
-		["4_week"] = { label = date_bucket_label("4_week", tomorrow), tone = nil, by_gid = {}, total = 0 },
+		["1_hard_due"] = { label = date_bucket_label("1_hard_due"), tone = nil, by_gid = {}, total = 0 },
+		["2_today"] = { label = date_bucket_label("2_today"), tone = nil, by_gid = {}, total = 0 },
+		["3_tomorrow"] = { label = date_bucket_label("3_tomorrow"), tone = nil, by_gid = {}, total = 0 },
+		["4_week"] = { label = date_bucket_label("4_week"), tone = nil, by_gid = {}, total = 0 },
 	}
 
 	local function insert_card(b: BucketAcc, c: CardProjection)
@@ -972,7 +972,7 @@ local function build_date_buckets(
 			local bkey, btone = plan_bucket_for(c, today, tomorrow, week_end)
 			local b = bucket_map[bkey]
 			if not b then
-				b = { label = date_bucket_label(bkey, tomorrow), tone = btone, by_gid = {}, total = 0 }
+				b = { label = date_bucket_label(bkey), tone = btone, by_gid = {}, total = 0 }
 				bucket_map[bkey] = b
 			elseif b.tone == nil and btone ~= nil then
 				b.tone = btone

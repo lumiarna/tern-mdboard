@@ -974,7 +974,7 @@ local function build_date_view(
 		local sub_nodes: { any } = {}
 		local empty_nodes: { any } = {}
 		if #b.subgroups == 0 then
-			local empty_label = if b.key == "1_hard_due" then "今天无硬截止" else "暂无任务"
+			local empty_label = if b.key == "1_hard_due" then "今天无截止" else "暂无任务"
 			table.insert(
 				sub_nodes,
 				with_props(

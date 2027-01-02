@@ -1564,7 +1564,7 @@ function M.sync_status_toasts(st: BlockState)
 			then {
 				tone = "info",
 				text = "当前筛选「" .. trimmed_search .. "」无匹配任务",
-				sub = "仅保留今天/逾期硬截止保护",
+				sub = "仅保留今天截止保护",
 				action = "clear-search",
 				label = "清空筛选",
 			}

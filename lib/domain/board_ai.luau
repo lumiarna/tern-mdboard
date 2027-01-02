@@ -96,7 +96,7 @@ function board_ai.select_candidates(
 		table.insert(eligible, c)
 	end
 
-	-- 优先采集硬截止（确保不会因为上限截断遗漏硬截止任务）
+	-- 优先采集截止（确保不会因为上限截断遗漏截止任务）
 	for _, c in ipairs(proj.hard_deadlines) do
 		if proj.cards_by_key[c.id_key] ~= nil then
 			-- 仅当卡片在当前匹配集（priority_groups）中时前置
@@ -203,8 +203,8 @@ function board_ai.build_prompt(
 		"项目: " .. project_name .. " | 今天日期: " .. today,
 		"",
 		"优先级 6 档定义（只能输出以下字符串值之一）：",
-		'- "1": 1 - Highest（最高：今天/逾期硬截止、线上故障或阻塞发布、必须立刻推进）',
-		'- "2": 2 - High（高：近期硬截止、核心业务交付、正在推进或等待人工决策的重要事项）',
+		'- "1": 1 - Highest（最高：今天截止或已逾期、线上故障或阻塞发布、必须立刻推进）',
+		'- "2": 2 - High（高：近期截止、核心业务交付、正在推进或等待人工决策的重要事项）',
 		'- "3": 3 - Medium（中：常规计划推进、有明确价值但非立刻阻断的事项）',
 		'- "4": 4 - Low（低：非紧急优化、调研、清理、可顺延事项）',
 		'- "5": 5 - Lowest（最低：冰柜/有空再看）',
@@ -222,7 +222,7 @@ function board_ai.build_prompt(
 
 	table.insert(lines, "")
 	table.insert(lines, "输出格式要求：只输出合法 JSON 对象，不要包含 Markdown 解释或多余前后缀：")
-	table.insert(lines, '{"summary":"一句话总结整体分级思路","items":[{"id":"1","priority":"1","reason":"今天硬截止且阻塞下游"}]}')
+	table.insert(lines, '{"summary":"一句话总结整体分级思路","items":[{"id":"1","priority":"1","reason":"今天截止且阻塞下游"}]}')
 
 	table.insert(lines, "")
 	table.insert(lines, "待评估任务列表（共 " .. tostring(#candidates) .. " 条）：")
